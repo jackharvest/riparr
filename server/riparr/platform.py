@@ -1090,6 +1090,11 @@ def eject(device="/dev/sr0"):
             "message": (p.stderr or p.stdout).strip() or "Tray ejected"}
 
 
+def tray_open(device="/dev/sr0"):
+    """True only when the drive says its tray is open. Unsure counts as closed."""
+    return not MOCK and OPT.tray_status(device)[1] == "open"
+
+
 def tray_button(device="/dev/sr0"):
     """What the Eject button does: open the tray, or pull it back in if it is open.
 
@@ -1104,7 +1109,7 @@ def tray_button(device="/dev/sr0"):
     The close does not wait for the disc to be read: the disc watcher picks it up
     exactly as it does a tray pushed in by hand.
     """
-    if not MOCK and OPT.tray_status(device)[1] == "open":
+    if tray_open(device):
         ok, message = close_tray(device, wait=0)
         return {"ok": ok, "action": "close",
                 "message": "Tray closed. Give the drive a moment to read the disc."
