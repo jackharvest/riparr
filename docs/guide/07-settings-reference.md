@@ -364,7 +364,7 @@ given its disc back and is still uploading is reported once the drive is free.
 | Topic | Send | Does |
 |---|---|---|
 | `autorip/set` | `ON` or `OFF` | The Auto Rip switch. `ON` is refused, exactly as on the page, while Auto Rip's checklist has a red row |
-| `drive/eject` | anything | Opens the tray — unless a rip is using the disc |
+| `drive/eject` | anything | Opens the tray — unless a rip is using the disc — or, when the tray is already open, closes it, like the page's **Eject** |
 
 Anybody who may publish to your broker can send these. Retained messages are ignored,
 so a command left behind on the broker is not obeyed again on every reconnect.

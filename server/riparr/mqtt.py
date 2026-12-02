@@ -45,7 +45,7 @@ Two topics are listened to. Retained commands are ignored on both, because a ret
 "eject" would open the tray every time the box reconnected:
 
     <base>/autorip/set             ON | OFF
-    <base>/drive/eject             anything
+    <base>/drive/eject             anything; opens the tray, or closes an open one
 
 paho-mqtt is the one dependency this adds. It is pure Python, so there is no wheel to
 fail to build on the board, and it is imported lazily: a box whose update could not
@@ -621,12 +621,14 @@ def _handle(topic, payload):
         # "OFF", or whatever sent it goes on believing the switch moved.
         _S.sent.pop(_S.cfg["base"] + "/autorip/state", None)
     elif topic == "drive/eject":
+        # The page's Eject button, so the same toggle: an open tray is pulled back in.
+        # Only opening is refused during a rip -- closing a tray takes nothing from it.
         busy = db.drive_busy()
-        if busy:
+        if busy and not P.tray_open():
             log.warning("Did not eject over MQTT: %s is still using the disc.",
                         busy.get("title") or busy.get("disc_label") or "a rip")
             return
-        r = P.eject()
+        r = P.tray_button()
         log.info("Eject over MQTT: %s", r.get("message"))
 
 
