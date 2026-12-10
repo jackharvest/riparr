@@ -392,40 +392,87 @@ def _truthy_removable(value):
     return bool(value)
 
 
-def list_block_devices():
-    """External physical media, as facts. Classification is core's job.
+# The bus macOS reports for a card in a real SD slot, built in or not.
+_SD_BUS = "Secure Digital"
 
-    `diskutil list external physical` already excludes the startup disk; the internal
-    and virtual checks below are belt and braces for a machine that reports oddly.
-    """
+
+def _whole_disks(*scope):
+    """Whole-disk identifiers from `diskutil list`, e.g. ("external", "physical")."""
     try:
-        out = subprocess.run(
-            ["diskutil", "list", "-plist", "external", "physical"],
-            capture_output=True).stdout
+        out = subprocess.run(["diskutil", "list", "-plist", *scope],
+                             capture_output=True).stdout
         disks = plistlib.loads(out).get("AllDisksAndPartitions", [])
     except Exception:
         return []
+    return [d["DeviceIdentifier"] for d in disks if d.get("DeviceIdentifier")]
+
+
+def _boot_disks():
+    """Every whole disk carrying / -- the APFS container and its physical stores.
+
+    None when it cannot be worked out, and the caller then lists no internal disk at
+    all: failing to see a card is recoverable, writing over the startup disk is not.
+    """
+    try:
+        info = plistlib.loads(subprocess.run(
+            ["diskutil", "info", "-plist", "/"], capture_output=True).stdout)
+    except Exception:
+        return None
+    found = set()
+    for ident in [info.get("ParentWholeDisk") or ""] + [
+            s.get("APFSPhysicalStore") or ""
+            for s in info.get("APFSPhysicalStores") or []]:
+        m = re.match(r"disk\d+", ident)
+        if m:
+            found.add(m.group(0))
+    return found or None
+
+
+def list_block_devices():
+    """Physical media that could be a card, as facts. Classification is core's job.
+
+    `diskutil list external physical` excludes the startup disk -- and also the SD slot
+    built into a MacBook Pro, Mac Studio or Mac mini, which macOS files as Internal.
+    A card in that slot read as "No SD card found" with the card mounted in Finder. So
+    internal disks are asked for too, and kept only when they are removable media on
+    the Secure Digital bus and carry nothing of /. That is the same line linux.py
+    draws: removable media on an SD bus is not an internal disk.
+    """
+    boot = _boot_disks()
+    idents = _whole_disks("external", "physical")
+    if boot is not None:
+        idents += [i for i in _whole_disks("internal", "physical")
+                   if i not in idents and i not in boot]
     icons = _media_icons()
     res = []
-    for d in disks:
-        ident = d.get("DeviceIdentifier")
-        if not ident:
-            continue
+    for ident in idents:
         try:
             info = plistlib.loads(subprocess.run(
                 ["diskutil", "info", "-plist", ident], capture_output=True).stdout)
         except Exception:
+            continue
+        protocol = info.get("BusProtocol", "")
+        removable = _truthy_removable(info.get("RemovableMedia"))
+        card_slot = protocol == _SD_BUS and removable
+        internal = bool(info.get("Internal", False))
+        if internal and not card_slot:
+            # Asked for only to find a built-in card slot; anything else internal is
+            # not a candidate and is not reported.
             continue
         res.append({
             "id": ident,
             "size": info.get("TotalSize", 0),
             "name": (info.get("MediaName") or "?").strip(),
             "model": (info.get("IORegistryEntryName") or "").strip(),
-            "protocol": info.get("BusProtocol", ""),
-            "removable_media": _truthy_removable(info.get("RemovableMedia")),
+            "protocol": protocol,
+            "removable_media": removable,
             "ejectable": bool(info.get("Ejectable", False)),
-            "internal": bool(info.get("Internal", False))
-                        or bool(info.get("SystemImage", False)),
+            # Belt and braces for a machine that reports oddly: the boot disk, and any
+            # internal disk that is not a card slot, are never candidates.
+            "internal": (internal and not card_slot)
+                        or bool(info.get("SystemImage", False))
+                        or (boot is None and internal)
+                        or ident in (boot or ()),
             "virtual": info.get("VirtualOrPhysical") == "Virtual",
             "icon": icons.get(ident, ""),
         })
