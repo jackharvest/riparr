@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>riparr</Name>
+  <Repository>ghcr.io/jackharvest/riparr:latest</Repository>
+  <Registry>https://github.com/jackharvest/riparr/pkgs/container/riparr</Registry>
+  <Network>bridge</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/jackharvest/riparr/issues</Support>
+  <Project>https://github.com/jackharvest/riparr</Project>
+  <ReadMe>https://github.com/jackharvest/riparr/blob/main/docs/guide/09-docker.md</ReadMe>
+  <Overview>Rips your Blu-rays, DVDs and music CDs straight into your library, named the way Plex and Jellyfin want them. Put a disc in, close the tray, walk away; it ejects when it's done.&#xD;
+&#xD;
+This is jackharvest's Riparr, the software half of a small ripping box, running on your server instead. It needs an optical drive in or on the server.&#xD;
+&#xD;
+MakeMKV is not included. Riparr downloads and builds it during setup, once you have read and accepted its licence yourself.&#xD;
+&#xD;
+BEFORE YOU START: open the Unraid terminal and run  lsscsi -g  to find your drive. Its line ends in two names, for example /dev/sr0 and /dev/sg4. Both have to be entered below.</Overview>
+  <Category>MediaApp:Video MediaApp:Music</Category>
+  <WebUI>http://[IP]:[PORT:9797]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/jackharvest/riparr/main/docker/unraid/riparr.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/jackharvest/riparr/main/server/static/img/riparr-180.png</Icon>
+  <ExtraParams>--hostname=riparr --sysctl net.ipv4.tcp_syn_retries=2</ExtraParams>
+  <Requires>An optical drive that Unraid can see.</Requires>
+  <Config Name="Web interface" Target="9797" Default="9797" Mode="tcp" Description="The port Riparr's page is on." Type="Port" Display="always" Required="true" Mask="false">9797</Config>
+  <Config Name="Settings" Target="/config" Default="/mnt/user/appdata/riparr" Mode="rw" Description="Settings, history, and MakeMKV once you have installed it." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/riparr</Config>
+  <Config Name="Library" Target="/library" Default="" Mode="rw" Description="The share that holds, or should hold, your Movies and TV folders. For example /mnt/user/media" Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="Drive" Target="/dev/sr0" Default="/dev/sr0" Mode="" Description="The /dev/sr name from lsscsi -g." Type="Device" Display="always" Required="true" Mask="false">/dev/sr0</Config>
+  <Config Name="Drive (MakeMKV)" Target="" Default="" Mode="" Description="The /dev/sg name from the same line. Don't guess: your hard disks have one each too, and those come first. The number can change when you add or remove a disk." Type="Device" Display="always" Required="true" Mask="false"/>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="The user files are written as. 99 is Unraid's nobody." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="The group files are written as. 100 is Unraid's users." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="UMASK" Target="UMASK" Default="002" Mode="" Description="002 lets the group change the files too." Type="Variable" Display="advanced" Required="false" Mask="false">002</Config>
+  <Config Name="Staging" Target="/staging" Default="" Mode="rw" Description="Optional. Room for one whole disc, only used if you send rips to a network share or choose to stage them first. Without it they are staged in the settings folder." Type="Path" Display="advanced" Required="false" Mask="false"/>
+</Container>

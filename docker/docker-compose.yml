@@ -1,0 +1,37 @@
+# Riparr with Docker Compose. The guide explains each line: docs/guide/09-docker.md
+services:
+  riparr:
+    image: ghcr.io/jackharvest/riparr:latest
+    # Or build it yourself: comment out `image`, uncomment this, and run
+    # `docker compose up -d --build`.
+    # build:
+    #   context: ..
+    #   dockerfile: docker/Dockerfile
+    container_name: riparr
+    hostname: riparr
+    restart: unless-stopped
+    ports:
+      - "9797:9797"
+    environment:
+      # The account that owns your media folder. Run `id` to find yours. Unraid: 99 and 100.
+      PUID: "1000"
+      PGID: "1000"
+      UMASK: "022"
+      TZ: "Etc/UTC"
+    volumes:
+      - ./config:/config
+      # The folder that holds, or should hold, your Movies and TV folders.
+      - /path/to/media:/library
+      # Optional. Only network shares and "staging folder first" use it.
+      # - /path/to/scratch:/staging
+    # Both halves of the drive. `lsscsi -g` prints the pair on one line. Don't guess the
+    # sg number: hard disks have one each too, and it can change when hardware is added.
+    # For a second drive, add its pair as well.
+    devices:
+      - /dev/sr0:/dev/sr0
+      - /dev/sgX:/dev/sgX
+    # MakeMKV looks up its website before reading a disc. This stops it waiting two
+    # minutes when the site is down. Remove it if you use `network_mode: host`.
+    sysctls:
+      net.ipv4.tcp_syn_retries: "2"
+    stop_grace_period: 20s
