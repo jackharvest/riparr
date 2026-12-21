@@ -3144,7 +3144,7 @@ async function followWifiApply(quiet = false) {
 function keydbRow(kd) {
   const has = kd.present
     ? `${icon("circle-check", "ok")} <b>${Number(kd.discs).toLocaleString()}</b>
-       disc${kd.discs === 1 ? "" : "s"}, ${esc(size(kd.bytes))}, added ${esc(ago(kd.at))}`
+       disc${kd.discs === 1 ? "" : "s"}, ${(kd.bytes / 1e6).toFixed(1)} MB, added ${esc(ago(kd.at))}`
     : "None. Most people never need one.";
   return `
       <div class="f" id="keydb-row" style="margin-top:16px"><span>KEYDB.cfg</span>
