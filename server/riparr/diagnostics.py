@@ -189,6 +189,7 @@ def _summary():
         "version: %s" % __version__,
         "made:    %s" % time.strftime("%Y-%m-%d %H:%M:%S %Z"),
         "mock:    %s" % P.MOCK,
+        "docker:  %s" % P.IS_CONTAINER,
     ])))
     out.append(_section("Board and OS", "\n".join([
         _read("/proc/device-tree/model").strip("\x00\n") or "(no device-tree model)",
@@ -226,13 +227,13 @@ def _summary():
             rows.append("    no mount attempt recorded")
     out.append(_section("Shares (passwords not included)", "\n".join(rows) or "none"))
 
-    hosts = sorted({s["host"] for s in shares if s.get("host")})
+    hosts = sorted({s["host"] for s in shares if s.get("host") and not P.local_share(s)})
     out.append(_section("Can this box reach each NAS?",
                         "\n\n".join(probe_host(h) for h in hosts) or "no shares"))
 
     out.append(_section("Mounted network shares",
                         "\n".join(l for l in _read("/proc/mounts").splitlines()
-                                  if " cifs " in l or "/srv/" in l) or "none"))
+                                  if " cifs " in l or "/srv/" in l or P.LIBRARY_MOUNT in l) or "none"))
     out.append(_section("Network", "\n\n".join([
         _cmd(["ip", "-br", "addr"]), _cmd(["ip", "route"]),
         _read("/etc/resolv.conf"), _cmd(["iwconfig"], timeout=3)])))

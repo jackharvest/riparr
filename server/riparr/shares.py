@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 
-from . import platform as P
+from . import container as CT, platform as P
 
 SMB_PORT = 445
 
@@ -125,6 +125,9 @@ def normalise(share, path=""):
 
 def describe(host, share, path=""):
     """The UNC path a share and folder add up to, for showing back to the user."""
+    if P.local_share({"host": host}):
+        sub = "/".join(x for x in (share, path) if x).partition("/")[2]
+        return "/".join(x for x in (P.LIBRARY_MOUNT, sub) if x)
     tail = "/".join(x for x in (share, path) if x)
     return "//%s/%s" % (host, tail) if tail else "//%s" % host
 
@@ -218,6 +221,10 @@ def test_write(host, share, path, username="", password=""):
     store the same thing this proved -- and normalisation can move a segment from one
     field to the other.
     """
+    if P.local_share({"host": host}):
+        share, path = normalise(CT.SHARE, "%s/%s" % (share, path))
+        share, path = CT.split(path.split("/") if path else [])
+        return CT.test_write(P.LIBRARY_MOUNT, share, path)
     share, path = normalise(share, path)
     token = "riparr-write-test-%d" % int(time.time())
     body = "Riparr write test. Safe to delete.\n%s\n" % token
@@ -395,6 +402,12 @@ class Transport:
     """
 
     supports_follow_copy = False        # see the note above; gated on R8
+
+    def __new__(cls, share):
+        # A folder mapped into a container answers the same calls without a network.
+        if P.local_share(share):
+            return CT.FolderTransport(P.LIBRARY_MOUNT, share)
+        return super().__new__(cls)
 
     def __init__(self, share):
         self.host = share["host"]

@@ -18,7 +18,7 @@ import subprocess
 import threading
 import time
 
-from . import drives as DRV, optical as OPT
+from . import container as CT, drives as DRV, optical as OPT
 
 def _is_appliance():
     """Are we running on the box, or on a development machine?
@@ -43,6 +43,11 @@ def _is_appliance():
 IS_APPLIANCE = _is_appliance()
 MOCK = not IS_APPLIANCE
 
+# Real hardware, but somebody else's: docker/Dockerfile sets this. The host keeps the
+# power button, the network and the updates, so those are refused here in words that say
+# where they went, and a mapped folder can be the library (container.py).
+IS_CONTAINER = IS_APPLIANCE and os.environ.get("RIPARR_CONTAINER") == "1"
+
 
 def hostname():
     return socket.gethostname().split(".")[0]
@@ -59,6 +64,8 @@ def board_temp():
     if MOCK:
         v = os.environ.get("RIPARR_MOCK_TEMP")
         return float(v) if v else None
+    if IS_CONTAINER:
+        return None             # the host's own chips, which are the host's to cool
     best = None
     for z in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
         raw = _read(z).strip()
@@ -92,7 +99,8 @@ def system_status():
             "board": "orangepizero2w",
             "mock": True,
         }
-    model = _read("/proc/device-tree/model").strip("\x00").strip()
+    model = ("Docker container" if IS_CONTAINER else
+             _read("/proc/device-tree/model").strip("\x00").strip())
     mem = {}
     for line in _read("/proc/meminfo").splitlines():
         k, _, v = line.partition(":")
@@ -114,7 +122,7 @@ def system_status():
         "uptime_seconds": int(float(_read("/proc/uptime").split()[0] or 0)),
         "memory_total_mb": total,
         "memory_used_mb": total - avail,
-        "cpu_temp_c": float(m.group(1)) if m else None,
+        "cpu_temp_c": float(m.group(1)) if m and not IS_CONTAINER else None,
         "thermal": thermal_status(),
         # No vcgencmd means no throttle telemetry, which is not the same as throttled.
         "throttled": ("0x0" not in thr) if thr else False,
@@ -124,6 +132,13 @@ def system_status():
         "board": os.environ.get("RIPARR_BOARD") or None,
         "mock": False,
     }
+
+
+def container_info():
+    """What the page needs to know about running in a container, or None on the box."""
+    if not IS_CONTAINER:
+        return None
+    return {"library": LIBRARY_MOUNT, "library_mapped": CT.mapped(LIBRARY_MOUNT, LIBRARY_MOUNT)}
 
 
 def storage_status():
@@ -481,6 +496,10 @@ def optical_diagnosis():
     """
     drives = optical_drives()
     ports = usb_host_ports()
+    if IS_CONTAINER:
+        summary, hint = CT.drive_problem() or (None, None)
+        return {"drives": drives, "usb": [], "hint": hint, "summary": summary,
+                "ports": ports, "fixable": None}
     if drives:
         return {"drives": drives, "usb": [], "hint": None, "ports": ports,
                 "fixable": None}
@@ -542,6 +561,10 @@ CLOCK_FLOOR = 1755000000        # 2025-08-12
 
 
 def boot_dir():
+    if IS_CONTAINER:
+        # No card to put a file on. The mapped settings folder is the same proof: only
+        # somebody with the computer itself can leave a file there.
+        return os.path.dirname(os.environ.get("RIPARR_DB", "/config/riparr.db"))
     for d in BOOT_DIRS:
         if os.path.isdir(d):
             return d
@@ -594,6 +617,8 @@ def power_action(action):
         return False, "Unknown action."
     if MOCK:
         return True, "%s (simulated)" % action
+    if IS_CONTAINER:
+        return False, CT.POWER
     if not power_available():
         return False, ("This copy of Riparr was installed before restart and shutdown "
                        "existed. Re-run sudo bash /opt/riparr/tools/install.sh to add "
@@ -652,6 +677,8 @@ def usb_host_fix():
     """
     if MOCK:
         return True, "Reconfiguring both USB-C sockets (simulated)"
+    if IS_CONTAINER:
+        return False, CT.USB
     if not usb_host_available():
         return False, ("This copy of Riparr was installed before the USB-C fix existed. "
                        "Re-run sudo bash /opt/riparr/tools/install.sh to add it.")
@@ -686,6 +713,11 @@ def usb_host_fix():
 LIBRARY_MOUNT = os.environ.get("RIPARR_LIBRARY_MOUNT", "/srv/library")
 
 
+def local_share(share):
+    """Is this share a folder mapped into the container, rather than one on a NAS?"""
+    return bool(IS_CONTAINER and share and share.get("host") == CT.LOCAL_HOST)
+
+
 def library_mount(share=None):
     """The local path a given share is mounted at.
 
@@ -693,7 +725,11 @@ def library_mount(share=None):
     an installed unit file and into every box already running. A second share -- films
     on the NAS, box sets on the spare drive -- gets `/srv/library-<id>` beside it.
     """
-    if not share or share.get("is_default"):
+    if IS_CONTAINER and share and not local_share(share):
+        # Never the mapped folder, default share or not: a rip meant for a NAS must not
+        # end up on the computer because something happens to be mounted there.
+        return "/srv/library-%d" % int(share["id"])
+    if not share or share.get("is_default") or local_share(share):
         return LIBRARY_MOUNT
     return "%s-%d" % (LIBRARY_MOUNT, int(share["id"]))
 
@@ -709,6 +745,8 @@ def library_mounted(share=None):
     mount = library_mount(share)
     if MOCK:
         return os.path.isdir(mount) and os.access(mount, os.W_OK)
+    if local_share(share):
+        return CT.ready(mount, CT.folder(mount, share))[0]
     try:
         if not os.path.ismount(mount):
             return False
@@ -785,6 +823,9 @@ def mount_reason(error):
 
 def library_status(share=None):
     """What the interface needs to say about direct-to-library writing."""
+    if IS_CONTAINER and share is None:
+        from . import db        # there is no one mount that stands for the default share
+        share = db.default_share()
     mount = library_mount(share)
     mounted = library_mounted(share)
     free = None
@@ -795,6 +836,10 @@ def library_status(share=None):
         except OSError:
             free = None
     out = {"mount": mount, "mounted": mounted, "free_bytes": free}
+    if IS_CONTAINER and share and not mounted:
+        out["reason"] = (CT.ready(mount, CT.folder(mount, share))[1] if local_share(share)
+                         else CT.SMB)
+        return out
     last = mount_status().get(int(share["id"])) if share and share.get("id") else None
     if last:
         out["smb"] = last["smb"]
@@ -1185,6 +1230,11 @@ def wifi_status():
                 "signal_dbm": -52, "band": "2.4", "freq_mhz": 2437,
                 "bitrate_mbps": 72.2, "ip": "192.168.1.84",
                 "iface": "wlan0", "mode": "client"}
+    if IS_CONTAINER:
+        # The host's connection, whatever sort it is. If this page can be read, it works.
+        return {"connected": True, "ssid": None, "signal": None, "signal_dbm": None,
+                "band": None, "freq_mhz": None, "bitrate_mbps": None,
+                "ip": _ip(), "iface": None, "mode": "container"}
 
     iface = _wifi_iface() or "wlan0"
     base = {"connected": False, "ssid": None, "signal": None, "signal_dbm": None,
@@ -1406,6 +1456,10 @@ def system_components():
     if MOCK:
         return {"components": [], "ok": True, "missing": 0, "stale": 0,
                 "repairable": False, "mock": True}
+    if IS_CONTAINER:
+        # Both halves come in one image, so they cannot drift apart.
+        return {"components": [], "ok": True, "missing": 0, "stale": 0,
+                "repairable": False, "container": True}
     out, missing, stale = [], 0, 0
     for name, kind, why, required in SYSTEM_COMPONENTS:
         target = os.path.join(UNIT_DIR if kind == "unit" else HELPER_DIR, name)
@@ -1529,6 +1583,8 @@ def wifi_apply():
         _MOCK_WIFI["state"] = {"phase": "done", "at": int(time.time()), "detail": "",
                                "message": "Connected to %s" % nets[0]["ssid"]}
         return {"ok": True, "message": "Applied (simulated)"}
+    if IS_CONTAINER:
+        return {"ok": False, "error": CT.WIFI}
     if not wifi_bridge_available():
         return {"ok": False,
                 "error": "This copy of Riparr was installed before it could change "
@@ -1602,6 +1658,8 @@ def wifi_connect(ssid, password):
     box those really are the same thing: the list is what survives a reboot, and a
     connection that does not is a connection that strands the box.
     """
+    if IS_CONTAINER:
+        return {"ok": False, "message": CT.WIFI}
     from . import db
     nets = [n for n in (db.get("wifi_networks") or []) if n.get("ssid") != ssid]
     nets.insert(0, {"ssid": ssid, "psk": wifi_psk(ssid, password),

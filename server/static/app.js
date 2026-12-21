@@ -34,6 +34,10 @@ function toast(msg, kind = "") {
 
 const state = { status: null, settings: null };
 
+/* Null on the box, and the mapped library folder when Riparr runs in a container. There
+   the host has the power button, the Wi-Fi and the updates, so those are not drawn. */
+let container = null;
+
 /* ── formatting: the user should never see a gigabyte ───── */
 /* ── the current beta key ───────────────────────────────── */
 /* Fetched from the forum GuinpinSoft publishes it on, so the user can paste it in one
@@ -415,6 +419,8 @@ const wizard = {
       <p class="muted">Riparr looks for network shares on your LAN, then writes a real
         test file and reads it back. A wrong path found now is a wrong path you never
         discover at 3am on your first rip.</p>
+      ${container ? `<div class="section"><h2>A folder on this computer</h2><div>
+        ${folderForm("w")}</div></div>` : ""}
       <div class="section"><h2>Network shares<span class="grow"></span><button class="btn" id="w-scan">Scan again</button></h2>
         <div class="body" id="w-hosts"><div class="result busy"><span class="spin"></span>Looking for shares…</div></div>
         <div class="manual-row">
@@ -437,6 +443,7 @@ const wizard = {
     $("#w-manual").onkeydown = (e) => {
       if (e.key === "Enter") { e.preventDefault(); $("#w-manual-go").click(); }
     };
+    bindFolderForm("w", () => { $("#w-go").disabled = false; });
     this.scanHosts();
   },
 
@@ -1550,21 +1557,29 @@ function ripOptions() {
     <div class="ropt">
       <div class="ropt-head">
         <span class="ropt-k">${icon("hard-drive")} Each rip goes</span>
-        <button class="btn sm" id="ar-speedtest"
-                title="Measures your card and says which of these suits it">Test my card</button>
+        ${container ? "" : `<button class="btn sm" id="ar-speedtest"
+                title="Measures your card and says which of these suits it">Test my card</button>`}
         <select id="ar-route" title="Applies to every rip, automatic or started by hand">
           ${opt("direct", "straight to your library", s.transfer_mode)}
-          ${opt("auto", "onto the card first, then sent", s.transfer_mode)}
+          ${opt("auto", container ? "to the staging folder first, then sent"
+                                  : "onto the card first, then sent", s.transfer_mode)}
         </select>
       </div>
       <p class="ropt-why">${
-        direct
+        container
+          ? (direct ? `Each file is made in a hidden folder inside your library and moved into
+                       place when it's whole.`
+                    : `The rip is finished in the staging folder before anything is sent, so
+                       that folder needs room for a whole disc.`)
+          : direct
           ? `No size limit, so a Blu-ray fits whatever card you have, and the card stops
              wearing out.${card.write_mbs
                ? ` Yours writes at about <b>${esc(String(card.write_mbs))} MB/s</b>.` : ""}`
           : `The rip is safe on the card before anything is sent, so a network that drops
              mid-disc costs a re-send rather than a re-rip.`}</p>
-      ${!lib.mounted && direct ? `<p class="ropt-warn">${icon("triangle-exclamation")}
+      ${!lib.mounted && direct && container ? `<p class="ropt-warn">
+        ${icon("triangle-exclamation")} <span>${esc(lib.reason || "No library yet.")}</span></p>`
+      : !lib.mounted && direct ? `<p class="ropt-warn">${icon("triangle-exclamation")}
         <span>Your library isn't connected, so rips will stage on the card until it is.
         <button class="btn tiny" data-remount>Reconnect</button>
         <span class="test-out" data-remount-out></span></span></p>` : ""}
@@ -1960,6 +1975,7 @@ settingsPages.library = async (s) => {
           : lib.mounted
             ? `${icon("circle-check", "ok")} Mounted at <code>${esc(lib.mount)}</code>,
                so <b>Straight to your library</b> works for this one.`
+            : container ? `${icon("circle-info")} ${esc(lib.reason || "")}`
             : `${icon("circle-info")} <b>Not connected.</b> ${lib.reason
                  ? `${esc(lib.reason)} Until then, rips finish on the SD card and are
                     copied across afterwards, so nothing is lost.`
@@ -1991,6 +2007,7 @@ settingsPages.library = async (s) => {
 
     <div class="section"><h2>Shares
       <span class="grow"></span>
+      ${container ? `<button class="btn" id="add-folder">Add a folder</button>` : ""}
       <button class="btn" id="add-share">Add a share</button></h2>
       <div>
       ${shares.length ? `<div class="shares">${shares.map(sh => `
@@ -1998,8 +2015,8 @@ settingsPages.library = async (s) => {
           <div class="grow">
             <div class="t">${esc(sh.name)} ${
               sh.is_default ? '<span class="badge ok">default</span>' : ""}</div>
-            <div class="s">//${esc(sh.host)}/${esc(sh.path)}
-              · ${sh.username ? `as ${esc(sh.username)}` : "as a guest"}
+            <div class="s">${esc(destPath(sh))}
+              · ${isFolder(sh) ? "a folder on this computer" : sh.username ? `as ${esc(sh.username)}` : "as a guest"}
               · last verified ${ago(sh.verified_at)}</div>
           </div>
           <button class="btn quiet-danger" data-del-share="${sh.id}">Remove</button>
@@ -2039,13 +2056,56 @@ settingsPages.library = async (s) => {
     </div></div>${saveBar()}`;
 };
 
+function isFolder(share) {
+  return !!(container && share.host === "local");
+}
+
 /* The full path a destination adds up to. Shown under the two fields because "share"
    and "folder" are only meaningful together, and because seeing the whole thing is how
    somebody notices they have typed the share name into the folder box. */
 function destPath(share, folder) {
   const parts = [String(share.path || "").replace(/^\/+|\/+$/g, ""),
                  String(folder || "").replace(/^\/+|\/+$/g, "")].filter(Boolean);
+  if (isFolder(share))
+    return [container.library, ...parts.join("/").split("/").slice(1)].join("/");
   return `//${share.host}/${parts.join("/")}`;
+}
+
+/* A mapped folder as the library: the container's answer to picking a share. Drawn by
+   the wizard and by Settings, so it is written once. */
+function folderForm(id) {
+  const root = container.library;
+  return `<p class="muted">${container.library_mapped
+      ? `The folder you mapped to <code>${esc(root)}</code>. Films, television and music
+         each get their own folder inside it.`
+      : `Nothing is mapped to <code>${esc(root)}</code> yet. Add a folder from this computer
+         at that path in the container's settings, then start it again.`}</p>
+    <label class="f"><span>Folder inside it</span>
+      <input id="${id}-folder" placeholder="optional — leave empty to use all of it"></label>
+    <div class="btn-row"><button class="btn primary" id="${id}-folder-go">Test and use</button></div>
+    <div id="${id}-folder-res"></div>`;
+}
+
+function bindFolderForm(id, saved) {
+  const go = $(`#${id}-folder-go`);
+  if (!go) return;
+  go.onclick = async () => {
+    const out = $(`#${id}-folder-res`);
+    go.disabled = true;
+    try {
+      const r = await api.post("/api/shares",
+        { host: "local", share: "library", path: $(`#${id}-folder`).value.trim() });
+      out.innerHTML = `<div class="result ok"><b>The folder works</b>
+        Wrote a file to ${esc(r.test.target)}, read it back and deleted it.</div>`;
+      toast("Folder saved", "ok");
+      saved();
+      return;
+    } catch (e) {
+      out.innerHTML = `<div class="result bad"><b>That didn't work</b>
+        <div class="why">${esc(e.message)}</div></div>`;
+    }
+    go.disabled = false;
+  };
 }
 
 /* Full-disc backup's one moving part: the DVD half needs tools MakeMKV does not provide.
@@ -2338,7 +2398,7 @@ settingsPages.ripping = async (s) => {
   </div></div>
 
   <div class="section"><h2>Transfer</h2><div>
-    ${sw("cool_running", "Keep the box cool while ripping", s.cool_running !== false,
+    ${container ? "" : sw("cool_running", "Keep the box cool while ripping", s.cool_running !== false,
         "Small boards run hot when ripping, and some (the Orange Pi Zero 2W among them) "
         + "never slow themselves down. While a disc is being read, this holds the CPU "
         + "at a lower speed on two cores — which doesn't slow a rip, because the drive "
@@ -2348,11 +2408,15 @@ settingsPages.ripping = async (s) => {
     <label class="f"><span>Mode</span>
       <select data-set="transfer_mode">
         ${opt("direct", "Straight to your library (recommended)", s.transfer_mode)}
-        ${opt("auto", "Onto the card first, then sent", s.transfer_mode)}
+        ${opt("auto", container ? "To the staging folder first, then sent"
+                                : "Onto the card first, then sent", s.transfer_mode)}
         ${opt("burst", "Always burst", s.transfer_mode)}
         ${opt("stream", "Always stream", s.transfer_mode)}
       </select>
-      <span class="help"><b>Straight to your library</b> writes the film to your share
+      <span class="help">${container ? `<b>Straight to your library</b> makes each file in
+        a hidden folder inside your library and moves it into place when it's whole. It
+        works for a mapped folder. A network share always goes through the staging folder,
+        which then needs room for a whole disc.` : `<b>Straight to your library</b> writes the film to your share
         as it comes off the disc, so nothing is staged on the card. On the reference
         board that is about <b>18 MB/s against the card's 9.4</b> — so it is roughly
         twice as fast — and it removes the card as a size limit, which is the only
@@ -2364,7 +2428,7 @@ settingsPages.ripping = async (s) => {
         <br><br>The trade: the rip needs the network for its whole length rather than
         only at the end, and there is one copy rather than two, so verification checks
         the size rather than hashing. <b>Onto the card first</b> is the answer if your
-        NAS sleeps, your Wi-Fi is patchy, or you want deep verification.</span></label>
+        NAS sleeps, your Wi-Fi is patchy, or you want deep verification.`}</span></label>
     <label class="f"><span>Verify after transfer</span>
       <select data-set="verify_mode">
         ${opt("quick", "Quick — check the size", s.verify_mode)}
@@ -2877,6 +2941,9 @@ function testRow(channel, label = "Save and send a test",
    phone's has been since about 2007, and wpa_supplicant joins the best one it can
    see. */
 settingsPages.network = async (s) => {
+  if (container) return `<div class="section"><h2>Network</h2><div>
+    <p class="muted">Riparr is running in a container, so it uses the network of the
+      computer it runs on. There is nothing to set here.</p></div></div>`;
   const w = await api.get("/api/wifi");
   // Clamped for display only -- the value is validated server-side too. Without this a
   // half-typed "" in the box makes the derived ladder read "reconnects at NaN".
@@ -3331,12 +3398,12 @@ systemPages.status = async () => {
         ${sys.board ? `<div class="k">Prepared as</div><div class="v">${esc(sys.board)}</div>` : ""}
         <div class="k">Operating system</div><div class="v">${esc(sys.os)}</div>
         <div class="k">Kernel</div><div class="v">${esc(sys.kernel || "—")}</div>
-        <div class="k">Mode</div><div class="v">${sys.mock ? "Development (simulated)" : "Appliance"}</div>
+        <div class="k">Mode</div><div class="v">${sys.mock ? "Development (simulated)" : container ? "Container" : "Appliance"}</div>
         <div class="k">Memory</div><div class="v">${sys.memory_used_mb} of ${sys.memory_total_mb} MB</div>
-        <div class="k">Temperature</div><div class="v">${sys.cpu_temp_c ?? "—"} °C${
+        ${container ? "" : `<div class="k">Temperature</div><div class="v">${sys.cpu_temp_c ?? "—"} °C${
           (sys.thermal || {}).state && sys.thermal.state !== "normal"
             ? ` <span class="muted">— ${esc(sys.thermal.state)}, CPU at ${sys.thermal.max_mhz} MHz</span>` : ""}
-          ${sys.throttled ? '<span class="badge warn">throttled</span>' : ""}</div>
+          ${sys.throttled ? '<span class="badge warn">throttled</span>' : ""}</div>`}
         <div class="k">Uptime</div><div class="v">${uptime(sys.uptime_seconds)}</div>
       </div>
     </div>
@@ -3381,16 +3448,16 @@ systemPages.status = async () => {
     </div>
 
     <div class="section"><h2>Network</h2>
-      <div class="kv">
+      <div class="kv">${container ? "" : `
         <div class="k">Wi-Fi</div><div class="v">${st.wifi.ssid
           ? `${esc(st.wifi.ssid)}${st.wifi.band ? ` <span class="muted">· ${esc(st.wifi.band)} GHz</span>` : ""}`
           : "offline"}</div>
         <div class="k">Signal</div><div class="v">${st.wifi.signal == null ? "—"
           : `${signalBars(st.wifi.signal)} ${st.wifi.signal}%`}</div>
         <div class="k">Address</div><div class="v">${esc(st.wifi.ip || "—")}</div>
-        <div class="k">Hostname</div><div class="v">${esc(st.hostname)}.local</div>
+        <div class="k">Hostname</div><div class="v">${esc(st.hostname)}.local</div>`}
         <div class="k">Share</div><div class="v">${st.share
-          ? `//${esc(st.share.host)}/${esc(st.share.path)}` : "not configured"}</div>
+          ? esc(destPath(st.share)) : "not configured"}</div>
       </div>
     </div>
 
@@ -3416,7 +3483,7 @@ systemPages.status = async () => {
    of fault that can only be found by a user, weeks later, from a misleading symptom.
    This is the panel that names it instead. */
 function componentsPanel(c) {
-  if (!c || c.mock) return "";
+  if (!c || c.mock || c.container) return "";
   const bad = (c.components || []).filter(x => x.state !== "ok");
 
   if (!bad.length) {
@@ -3566,7 +3633,7 @@ systemPages.updates = async () => {
       <div class="alert ${u.status === "update" ? "warn" : ""}">${esc(u.message || "")}</div>
       <!-- Where the result of pressing Install lands, and stays. -->
       <div id="upd-result" hidden></div>
-      ${!u.can_install && u.status === "update"
+      ${!u.can_install && u.status === "update" && !container
         ? `<p class="muted" style="font-size:13px">Updates install on the appliance
            itself. This process is running in development mode.</p>` : ""}
     </div>
@@ -3708,14 +3775,15 @@ function renderSidebar(section, sub) {
     let html = `<a class="nav-top ${on ? "on" : ""}" href="${n.href}">
       <span class="ico">${icon(n.icon)}</span>${n.label}${badge}</a>`;
     if (on && n.children) {
-      html += n.children.map(c =>
+      html += n.children.filter(c => !container || c.key !== "network").map(c =>
         `<a class="nav-sub ${c.key === sub ? "on" : ""}" href="${c.href}">${c.label}</a>`).join("");
     }
     return html;
   }).join("") + `<div class="side-foot">
     <div id="side-makemkv"></div>
     <div class="cap">${
-      st ? `${capacityPhrase(st.storage)}<br><span class="muted">${esc(st.hostname)}.local</span>` : ""
+      st ? `${capacityPhrase(st.storage)}${container ? ""
+            : `<br><span class="muted">${esc(st.hostname)}.local</span>`}` : ""
     }</div>
     <div class="side-ver">${st && st.version ? `Riparr ${esc(st.version)}` : ""}</div>
   </div>`;
@@ -4193,7 +4261,7 @@ function wireContent(section, sub) {
               ? (changed.verify_mode === "quick"
                    ? "Rips go straight to your library. Deep checking needs two copies, so it's a size check now."
                    : "Rips go straight to your library")
-              : "Rips are cached on the card first", "ok");
+              : container ? "Rips are staged first" : "Rips are cached on the card first", "ok");
       route();
     } catch (e) { toast(e.message, "bad"); }
   };
@@ -4922,6 +4990,13 @@ function wireContent(section, sub) {
     });
   }
 
+  const addFolder = $("#add-folder");
+  if (addFolder) addFolder.onclick = () => {
+    $("#share-add").innerHTML = `<div class="share-add"><h3>Add a folder</h3>
+      ${folderForm("a")}</div>`;
+    bindFolderForm("a", () => route());
+  };
+
   const addShare = $("#add-share");
   if (addShare) addShare.onclick = () => {
     $("#share-add").innerHTML = `<div class="share-add"><h3>Add a share</h3>
@@ -5153,6 +5228,8 @@ async function boot() {
     }
   }
   hideWaiting();
+  container = setup.container || null;
+  $("#power-menu").classList.toggle("hidden", !!container);
 
   if (!setup.has_users) { wizard.step = 0; wizard.render(); return; }
 

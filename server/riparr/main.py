@@ -16,7 +16,7 @@ from typing import Dict, List
 from pydantic import BaseModel
 from itsdangerous import URLSafeTimedSerializer, BadSignature
 
-from . import (__version__, artwork as ART, backup as BK, db, drives as DRV,
+from . import (__version__, artwork as ART, backup as BK, container as CT, db, drives as DRV,
                keydb as KEYDB, music as MU,
                makemkv as MK, mqtt as MQ,
                notify as NT, platform as P, rip as RIP, shares as SH, system as SY,
@@ -260,6 +260,7 @@ def setup_state():
         },
         "hostname": P.hostname(),
         "version": __version__,
+        "container": P.container_info(),
     }
 
 
@@ -335,7 +336,8 @@ def _capacity(free_bytes, direct=None):
         # The films are not going here, so the card's size is not the limit. Say where
         # they are going instead -- the number somebody wants when rips go direct is
         # their library's free space, which the Library panel already shows.
-        mode, phrase = "direct", "Rips go straight to your library — the card isn't the limit"
+        mode, phrase = "direct", ("Rips go straight to your library" if P.IS_CONTAINER else
+                                  "Rips go straight to your library — the card isn't the limit")
     elif any(by_kind[k] for k in DISC_ORDER):
         mode = "burst"
         parts = []
@@ -371,6 +373,7 @@ def status(user=Depends(require_user)):
     return {
         "version": __version__,
         "hostname": P.hostname(),
+        "container": P.container_info(),
         "system": P.system_status(),
         "storage": dict(storage, **cap),
         "optical": optical,
@@ -769,7 +772,7 @@ def _autorip_state(mk=_ASK, share=_ASK, drives=_ASK, cap=_ASK):
               "#/settings/library")
     else:
         check("Somewhere to put the files", "ok",
-              "//%s/%s" % (share["host"], share["path"]))
+              SH.describe(share["host"], share["path"]))
 
     # 5. Room to work. Not a blocker: under D11 a small buffer means stream mode, not
     #    a refused disc. "degraded" is the one case where a disc really is turned away,
@@ -1050,6 +1053,14 @@ def shares_remount(user=Depends(require_user)):
     and then leaves the page looking identical is indistinguishable from one that does
     nothing, and this is exactly the moment somebody is already suspicious.
     """
+    if P.IS_CONTAINER:
+        # Nothing to mount from in here, but a folder that was away may be back.
+        lib = {k: P.library_status(db.destination(k)[0]) for k in db.KINDS}
+        why = []
+        for v in lib.values():
+            if v.get("reason") and v["reason"] not in why:
+                why.append(v["reason"])
+        return {"ok": not why, "message": " ".join(why) or "Connected.", "library": lib}
     if not P.request_remount():
         raise HTTPException(
             status_code=503,
@@ -1198,6 +1209,8 @@ def _saved_networks():
 
 @app.post("/api/wifi/scan")
 def wifi_scan(user=Depends(require_user)):
+    if P.IS_CONTAINER:
+        raise HTTPException(status_code=400, detail=CT.WIFI)
     nets = P.wifi_scan()
     # Only claim a band limit the hardware actually has. Most supported boards are
     # dual-band (some Wi-Fi 6); the Raspberry Pi Zero 2 W is the 2.4 GHz-only exception,

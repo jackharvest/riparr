@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 
 from . import __version__
-from . import platform as P
+from . import container as CT, platform as P
 
 REPO = "jackharvest/riparr"
 GITHUB_API = "https://api.github.com"
@@ -85,9 +85,10 @@ def _check(repo, timeout):
         # two halves began versioning apart, so a constructed path now points at the
         # wrong release -- or at no release at all.
         "sums_url": _sums_url(assets),
-        "can_install": bool(payload) and P.IS_APPLIANCE,
-        "message": ("Version %s is available." % latest) if _newer(latest, __version__)
-                   else "Riparr is up to date.",
+        "can_install": bool(payload) and P.IS_APPLIANCE and not P.IS_CONTAINER,
+        "message": ("Version %s is available.%s"
+                    % (latest, " " + CT.UPDATE if P.IS_CONTAINER else ""))
+                   if _newer(latest, __version__) else "Riparr is up to date.",
     }
 
 
@@ -138,6 +139,9 @@ def install(repo=REPO):
         return {"ok": False,
                 "message": "Updates install on the appliance only. "
                            "This process is running in development mode."}
+    if P.IS_CONTAINER:
+        return {"ok": False, "message": "Riparr is running in a container and can't "
+                                        "update itself. " + CT.UPDATE}
     info = check(repo)
     if info["status"] != "update":
         return {"ok": False, "message": info.get("message", "Nothing to install.")}

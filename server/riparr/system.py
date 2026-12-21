@@ -391,6 +391,15 @@ def health(clock, mk, drives, share, wifi, storage, mode, optical=None):
         say("bad", "No optical drive detected — %s."
             % ((optical or {}).get("summary") or "nothing is on the USB bus"),
             "#/system/status", "Details")
+    elif P.IS_CONTAINER:
+        # A drive can be half here: its tray works through sr and MakeMKV needs sg.
+        problem = (optical if optical is not None else P.optical_diagnosis()).get("summary")
+        if problem:
+            say("bad", "No disc can be read — %s." % problem, "#/system/status", "Details")
+    if P.local_share(share):
+        library = P.library_status(share)
+        if not library["mounted"]:
+            say("bad", library["reason"], "#/settings/library", "Library settings")
     if not share:
         say("warn", "No network share configured, so finished rips have nowhere to go.",
             "#/settings/share", "Add a share")
@@ -457,8 +466,11 @@ def _task_update_check():
         notify.send(
             "update_available",
             title="Riparr %s is available" % latest,
-            body=("You're on %s. System → Updates installs it and restarts, and "
-                  "nothing is changed until you say so." % r.get("current", "?")))
+            body=("You're on %s. %s" % (
+                r.get("current", "?"),
+                "Update the container image to get it." if P.IS_CONTAINER else
+                "System → Updates installs it and restarts, and nothing is changed "
+                "until you say so.")))
         db.set("last_update_announced", latest)
     return "Update check: %s available" % latest
 
