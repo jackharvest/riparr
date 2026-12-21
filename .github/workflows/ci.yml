@@ -244,6 +244,12 @@ jobs:
           pip install -q -r server/requirements.txt
           python server/mqtt.test.py
 
+      # Riparr in a container: the host has the power button, the Wi-Fi and the updates, and
+      # a mapped folder is the library -- unless nobody mapped it, which must never pass for
+      # one. After the step above, which installs what the web service imports.
+      - name: A container leaves to the host what is the host's
+        run: python server/container.test.py
+
       # The thermal guard against a fake /sys, under the runner's dash -- the shell the
       # box runs it with: steps down hot, up cool, rip ceiling and two cores only while
       # ripping, and the floor even with the setting off.
