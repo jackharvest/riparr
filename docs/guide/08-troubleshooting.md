@@ -279,4 +279,4 @@ card and import the file after setup. Takes about a minute.
 
 ---
 
-[← Settings reference](07-settings-reference.md) · [Guide index](README.md)
+[← Settings reference](07-settings-reference.md) · [Guide index](README.md) · [Next: Docker and Unraid →](09-docker.md)

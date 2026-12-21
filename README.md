@@ -73,6 +73,12 @@ Mint desktops have it. If it opens nothing at all, install `gir1.2-webkit2-4.1`
 
 ---
 
+**Already have a server with a disc drive?** Skip the box and
+[run Riparr in Docker or on Unraid](docs/guide/09-docker.md). The image comes with the
+next release after 0.8.0; until then you can build it yourself.
+
+---
+
 ## How it goes
 
 **1 · Write the card.** About five minutes, on your computer.

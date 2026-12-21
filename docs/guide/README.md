@@ -128,6 +128,7 @@ You shouldn't need these. They're here for when you do.
 | [Ripping discs](06-ripping-discs.md) | Auto Rip, queue, what each stage means |
 | [Settings reference](07-settings-reference.md) | Every setting, and why it's there |
 | [Troubleshooting](08-troubleshooting.md) | When it sulks |
+| [Docker and Unraid](09-docker.md) | No box at all: Riparr on a server you already have |
 
 **Pre-1.0.** It rips discs end to end on real hardware and updates itself. It has also
 only run on one board, with one drive, against one NAS — so other hardware is where the
