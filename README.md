@@ -67,9 +67,10 @@ Riparr Preparer. One more dialog, click Open, and that's it — it won't ask aga
 **Keep anyway**. When Windows asks about the publisher, click **Run** — or, if it shows
 "Windows protected your PC", **More info → Run anyway**.
 
-**Linux:** it uses the web view your desktop already has (WebKitGTK). Ubuntu, Fedora and
-Mint desktops have it. If it opens nothing at all, install `gir1.2-webkit2-4.1`
-(Debian/Ubuntu) or `webkit2gtk4.1` (Fedora) and try again.
+**Linux:** Ubuntu 22.04, Mint 21, Debian 12, or anything newer. It uses the web view your
+desktop already has (WebKitGTK). Ubuntu, Fedora and Mint desktops have it. If it opens
+nothing at all, install `gir1.2-webkit2-4.1` (Debian/Ubuntu) or `webkit2gtk4.1` (Fedora)
+and try again.
 
 ---
 
@@ -143,8 +144,9 @@ things a real PC has were never tried:
   disk, and the Preparer won't offer those. If your card doesn't show up, a USB card
   reader will.
 - **Display scaling above 100%** on Windows. The window should fit; if it doesn't, tell me.
-- **Linux on a normal Intel/AMD PC.** The ARM build was tested; the x64 one is built
-  the same way from the same code, but nobody has run it yet.
+- **Writing a card from Linux on a normal Intel/AMD PC.** That was tested with the ARM
+  build. The x64 one is built the same way from the same code, and its window is opened on
+  Ubuntu, Debian and Fedora before every release, but I haven't written a card with it.
 
 If you're first on any of these, [an issue](../../issues) with your OS version and card
 reader is genuinely useful.
