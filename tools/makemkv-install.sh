@@ -202,6 +202,10 @@ fi
 # Qt5 is deliberately absent: MakeMKV needs it only for the GUI, which --disable-gui
 # skips. It is a large install for nothing on a headless box.
 
+# A container's root has no sudo and does not need one.
+SUDO=sudo
+if [ "$(id -u)" = 0 ] && ! command -v sudo >/dev/null 2>&1; then SUDO=""; fi
+
 echo "=== 1. Build OSS libraries (libmakemkv, libdriveio) — the slow part ==="
 cd "$OSS"
 # --disable-gui avoids pulling in Qt5, which is a large and pointless install headless
@@ -221,15 +225,15 @@ $TIME make -j"$JOBS" 2> "$LOG/makemkv-oss-build.time" || {
     exit 1
 }
 grep -E "Maximum resident set size|Elapsed \(wall" "$LOG/makemkv-oss-build.time" || true
-sudo make install
-sudo ldconfig
+$SUDO make install
+$SUDO ldconfig
 
 echo "=== 2. Install the arm64 makemkvcon binary ==="
 cd "$BIN"
 # The Makefile gates on tmp/eula_accepted, produced by an interactive `less` prompt
 # that cannot run headlessly. --accept-eula above is the user's acceptance.
 mkdir -p tmp && echo accepted > tmp/eula_accepted
-sudo make install
+$SUDO make install
 
 echo "=== 3. Verify ==="
 BIN_PATH="$(command -v makemkvcon || echo /usr/bin/makemkvcon)"

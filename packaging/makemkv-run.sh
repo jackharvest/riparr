@@ -82,15 +82,18 @@ if ! dpkg -s build-essential >/dev/null 2>&1; then
       "MakeMKV is compiled on the device; this needs a compiler first."
 fi
 
-say building 0.35 "Building MakeMKV for this device" \
-    "This is the long part — around half an hour on this board."
+LONG="around half an hour on this board"
+[ "${RIPARR_CONTAINER:-}" = 1 ] && LONG="a few minutes"
+say building 0.35 "Building MakeMKV for this device" "This is the long part — $LONG."
 
 # --jobs 1: the C++ build is the memory risk (R1). Slower than -j2, far likelier to
 # finish. The script verifies checksums and refuses to proceed on a mismatch.
+# The container, which is a full-size computer, asks for more.
+JOBS="${RIPARR_MAKEMKV_JOBS:-1}"
 if [ -n "$SRC" ]; then
-  "$SCRIPT" --accept-eula --srcdir "$SRC" --jobs 1 >>"$LOG" 2>&1
+  "$SCRIPT" --accept-eula --srcdir "$SRC" --jobs "$JOBS" >>"$LOG" 2>&1
 else
-  "$SCRIPT" --accept-eula --jobs 1 >>"$LOG" 2>&1
+  "$SCRIPT" --accept-eula --jobs "$JOBS" >>"$LOG" 2>&1
 fi
 rc=$?
 
