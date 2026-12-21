@@ -3947,6 +3947,27 @@ def _verify(job, s, transport, name, local_path):
 
 # ── stage 5: tidy up ──
 
+def _handoff(job_id, transport, name, files=None):
+    """What a finished rip's webhook says about it, for whatever encodes or files it next.
+
+    Paths are inside the share, because the machine reading this has the share mounted
+    somewhere of its own and only that part is the same for both. `path` is the film, or
+    the folder when there is one; `files` is every video or track, when they are known.
+    """
+    job = db.get_job(job_id) or {}
+    output = job.get("output") or MKV
+    kind = {BACKUP: "backup", ISO: "iso", MU.FILES: "files"}.get(output) \
+        or job.get("kind") or "movie"
+    if files is None:
+        files = [name] if output in (MKV, ISO) else []
+    return {"id": job.get("id"), "type": kind,
+            "title": job.get("title") or job.get("disc_label"),
+            "year": job.get("year"), "season": job.get("season"),
+            "disc": job.get("disc_family"), "disc_label": job.get("disc_label"),
+            "share": SH.describe(transport.host, transport.share),
+            "path": transport.inside(name), "files": [transport.inside(f) for f in files]}
+
+
 def _finish(job, s, transport, name, local_path, sent_from_card=False):
     now = int(time.time())
     db.stage_end(job["id"], at=now)
@@ -3981,7 +4002,8 @@ def _finish(job, s, transport, name, local_path, sent_from_card=False):
             else "Saved as a disc image and verified" if job.get("output") == ISO
             else "Ripped and verified")
     notify.send("done", title=job.get("title") or job.get("disc_label") or "A disc",
-                body="%s. It's in your library at %s." % (what, transport.describe(name)))
+                body="%s. It's in your library at %s." % (what, transport.describe(name)),
+                job=_handoff(job["id"], transport, name))
 
 
 def _hold_after_rip(job):
@@ -4097,7 +4119,10 @@ def _finish_season(job, s, transport, folder, base, sent_from_card=False):
                 body="%d episode%s%s ripped and verified%s. They're in your library at %s."
                      % (len(rows), "" if len(rows) == 1 else "s",
                         (" and %d extra%s" % (len(extras), "" if len(extras) == 1 else "s"))
-                        if extras else "", span, transport.describe(folder)))
+                        if extras else "", span, transport.describe(folder)),
+                job=_handoff(job["id"], transport, folder,
+                             [r["remote_name"] for r in season_rows(plan)
+                              if r.get("remote_name")]))
 
 
 def _finish_partial_season(job, plan, missing, transport, folder):
@@ -5126,7 +5151,10 @@ def _finish_music(job, s, transport, name, local_dir, sent_from_card=False):
             what += " (%d couldn't be read)" % len(failed)
     log.info("Job %d finished: %s into %s", job["id"], what, name)
     notify.send("done", title=job.get("title") or "A CD",
-                body="%s. They're in your library at %s." % (what, transport.describe(name)))
+                body="%s. They're in your library at %s." % (what, transport.describe(name)),
+                job=_handoff(job["id"], transport, name,
+                             ["%s/%s" % (name, r["file"]) for r in rows
+                              if r.get("file") and r.get("state") != "failed"]))
 
 
 class RipFailed(Exception):

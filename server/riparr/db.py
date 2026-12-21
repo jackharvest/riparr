@@ -343,7 +343,6 @@ DEFAULTS = {
     # which is the right answer if losing the network matters less than staying up.
     "netwatch_reboot": True,
     "webhook_url": "",
-    "watch_folder": "",
     # Every Wi-Fi network this box will join, best first. A list rather than one entry
     # because the box is meant to be carried: taking it to somebody else's house means
     # their network has to be in it before it gets there, since there is no screen to

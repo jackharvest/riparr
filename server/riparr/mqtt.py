@@ -359,6 +359,8 @@ def _job_values():
                   "error", "warning"):
             if job.get(k) not in (None, ""):
                 attrs[k] = job[k]
+        if state == "done" and job.get("dest_path"):
+            attrs["path"] = job["dest_path"]
     return {"job/state": state,
             "job/title": (job.get("title") or job.get("disc_label")) if job else None,
             "job/progress": pct,

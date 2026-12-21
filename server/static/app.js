@@ -2706,7 +2706,13 @@ settingsPages.connect = async (s) => {
         trigger; in n8n, a Webhook node; anywhere else, whatever you already use.</li>
       <li><b>Paste it below and send a test.</b> The body looks like this:
         <code class="block">{"event":"done","title":"Arthur Christmas",
-"body":"Ripped and verified","hostname":"riparr"}</code></li>
+"body":"Ripped and verified. It's in your library at …","hostname":"riparr",
+"job":{"id":12,"type":"movie","title":"Arthur Christmas","year":2011,
+"season":null,"disc":"bluray","disc_label":"ARTHUR_CHRISTMAS",
+"share":"//nas/Media","path":"Movies/Arthur Christmas (2011)/….mkv",
+"files":["Movies/Arthur Christmas (2011)/….mkv"]}}</code>
+        <code>job</code> comes with <code>done</code> only. Its paths are inside the
+        share, so put your own mount point in front of them.</li>
       <li><b>Events are the ones ticked at the top of this page.</b> <code>event</code>
         is one of <code>${n.events.map(e => e.key).join("</code>, <code>")}</code>.</li>
     </ol>
@@ -2747,16 +2753,17 @@ settingsPages.connect = async (s) => {
   ${mq ? mqttSection(s, mq) : ""}
 
   <div class="section"><h2>Handoff</h2><div>
-    <p class="muted">Not a notification: this is where finished files go <i>next</i>.
-      Riparr does not transcode — a board this size would take days and the result
-      would be poor — so if you run something that does, write the rip where it is
-      watching for work instead of straight into your library.</p>
-    <label class="f" style="margin-top:14px"><span>Watch folder</span>
-      <input data-set="watch_folder" value="${esc(s.watch_folder)}" placeholder="/Media/_incoming">
-      <span class="help">A path on your library share. Tdarr and Unmanic both work this
-        way: they pick the file up, transcode it, and put the result wherever they are
-        configured to. Leave this empty to write straight to the folders on the
-        <a href="#/settings/library">Library</a> page.</span></label>
+    <p class="muted">Riparr does not transcode — a board this size would take days and
+      the result would be poor. A faster machine can take over in one of two ways, and
+      neither needs anything installed on the box.</p>
+    <ul class="steps">
+      <li><b>A watched folder.</b> On the <a href="#/settings/library">Library</a> page,
+        make the folder films or shows go to the one Tdarr, Unmanic or FileFlows is
+        watching. A file only appears there once it is complete.</li>
+      <li><b>The webhook above.</b> <i>A rip finished</i> says which files were written
+        and where, so a listener on the other machine can start HandBrake or FFmpeg on
+        exactly those.</li>
+    </ul>
   </div></div>${saveBar()}`;
 };
 
@@ -3133,8 +3140,59 @@ async function followWifiApply(quiet = false) {
   }
 }
 
+/* A file of the user's own. Riparr neither ships one nor says where to find one. */
+function keydbRow(kd) {
+  const has = kd.present
+    ? `${icon("circle-check", "ok")} <b>${Number(kd.discs).toLocaleString()}</b>
+       disc${kd.discs === 1 ? "" : "s"}, ${esc(size(kd.bytes))}, added ${esc(ago(kd.at))}`
+    : "None. Most people never need one.";
+  return `
+      <div class="f" id="keydb-row" style="margin-top:16px"><span>KEYDB.cfg</span>
+        <div class="grow"><div class="keydb-has">${has}</div>
+          <div class="btn-row">
+            <button class="btn" id="keydb-pick">${kd.present ? "Replace" : "Upload"} KEYDB.cfg</button>
+            ${kd.present ? `<button class="btn" id="keydb-del">Remove</button>` : ""}
+            <input type="file" id="keydb-file" class="hidden">
+          </div>
+          <div id="keydb-res"></div>
+          <span class="help">For 4K discs. MakeMKV looks up what it needs online, and uses
+            this file when it can't. If you have a KEYDB.cfg of your own, put it here and
+            it's used from the next disc on. Riparr doesn't supply one.</span></div></div>`;
+}
+
+function wireKeydb() {
+  const row = $("#keydb-row"), file = $("#keydb-file");
+  if (!row) return;
+  const redraw = (kd) => { row.outerHTML = keydbRow(kd); wireKeydb(); };
+  $("#keydb-pick").onclick = () => file.click();
+  file.onchange = async () => {
+    const f = file.files[0];
+    if (!f) return;
+    $("#keydb-res").innerHTML =
+      `<div class="result busy"><span class="spin"></span>Sending ${esc(f.name)}…</div>`;
+    try {
+      // The file is the body. No FormData: the box writes it to disk as it arrives.
+      const r = await fetch("/api/makemkv/keydb", { method: "PUT", body: f });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || "The upload failed.");
+      redraw(d);
+      toast("MakeMKV will use it from the next disc on.", "ok");
+    } catch (e) {
+      $("#keydb-res").innerHTML = `<div class="result bad"><b>${esc(e.message)}</b></div>`;
+      file.value = "";
+    }
+  };
+  const del = $("#keydb-del");
+  if (del) del.onclick = async () => {
+    if (!confirm("Remove KEYDB.cfg from the box?")) return;
+    try { redraw(await api.del("/api/makemkv/keydb")); }
+    catch (e) { toast(e.message, "bad"); }
+  };
+}
+
 settingsPages.general = async (s) => {
-  const mk = await api.get("/api/makemkv");
+  const [mk, kd] = await Promise.all([api.get("/api/makemkv"),
+                                      api.get("/api/makemkv/keydb")]);
   const st = mk.status;
   state.mkKeyTopic = mk.key_topic;
   const expiringSoon = st.days_left != null && st.days_left < 8;
@@ -3183,6 +3241,7 @@ settingsPages.general = async (s) => {
       ${sw("auto_renew_beta_key", "Renew the beta key automatically", s.auto_renew_beta_key !== false,
           "When the free beta key runs out, put in the new one GuinpinSoft publishes. "
           + "A bought key is never changed.")}
+      ${keydbRow(kd)}
     </div></div>
 
     ${sitesPanel(mk)}
@@ -4559,6 +4618,7 @@ function wireContent(section, sub) {
   // Fetching is a network round trip to somebody else's forum, so it happens after
   // the page is on screen rather than blocking it.
   if ($("#mk-key-offer")) offerBetaKey("#mk-key-offer", "#mk-key-input");
+  wireKeydb();
 
   /* The panel was drawn from whatever was already known, which on a first visit is
      nothing. Follow the probe that the page load kicked off. */

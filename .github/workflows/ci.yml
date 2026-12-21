@@ -220,6 +220,18 @@ jobs:
       - name: A duplicate is refused at once, and ejected afterwards
         run: python server/duplicate-signal.test.py
 
+      # What a finished rip tells an encoder on another machine: every path it names has
+      # to exist, for a film, a season and a backup, received by a real listener.
+      - name: The webhook says where the files are
+        run: python server/webhook.test.py
+
+      # A KEYDB.cfg from the page lands where MakeMKV reads it, anything else is refused
+      # without touching the old one, and its contents never come back out.
+      - name: A KEYDB.cfg can be uploaded, and only that
+        run: |
+          pip install -q -r server/requirements.txt
+          python server/keydb.test.py
+
       # MQTT against a real broker, because what goes wrong there only exists on a
       # wire: a retained "eject" obeyed on every reconnect, a refused Auto Rip that
       # leaves Home Assistant's switch saying on, discovery entities that outlive the

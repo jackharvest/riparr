@@ -68,12 +68,18 @@ def enabled_events():
     return got if isinstance(got, list) else DEFAULT_EVENTS
 
 
-def send(event, title="", body="", force=False):
-    """Queue a notification on every configured channel. Never raises, never blocks."""
+def send(event, title="", body="", force=False, job=None):
+    """Queue a notification on every configured channel. Never raises, never blocks.
+
+    `job` is what a machine needs to pick up where Riparr stopped -- the files, by path --
+    and only the webhook carries it. The other channels are read by people.
+    """
     if not force and event not in enabled_events():
         return
     payload = {"event": event, "title": title, "body": body,
                "hostname": P.hostname()}
+    if job:
+        payload["job"] = job
     threading.Thread(target=_fanout, args=(event, title, body, payload),
                      name="riparr-notify", daemon=True).start()
 
@@ -265,6 +271,13 @@ def _ascii(s):
 
 # ─────────────────────────────── the test button ───────────────────────────────
 
+EXAMPLE_JOB = {
+    "id": 0, "type": "movie", "title": "Arthur Christmas", "year": 2011, "season": None,
+    "disc": "bluray", "disc_label": "ARTHUR_CHRISTMAS", "share": "//nas/Media",
+    "path": "Movies/Arthur Christmas (2011)/Arthur Christmas (2011).mkv",
+    "files": ["Movies/Arthur Christmas (2011)/Arthur Christmas (2011).mkv"],
+}
+
 def configured():
     return {
         "ntfy": bool((db.get("ntfy_topic") or "").strip()),
@@ -289,7 +302,10 @@ def test(channel):
         return {"ok": False, "error": "That channel isn't configured yet."}
     title = "Riparr test"
     body = "If you're reading this, notifications work."
-    payload = {"event": "test", "title": title, "body": body}
+    # Shaped like a finished film, so whatever is listening can be built against it. The
+    # event says "test", which is what tells it not to go looking for the file.
+    payload = {"event": "test", "title": title, "body": body, "hostname": P.hostname(),
+               "job": EXAMPLE_JOB}
     try:
         fn("done", title, body, payload)
         return {"ok": True, "message": "Sent. Check your %s." % channel}

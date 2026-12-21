@@ -41,6 +41,13 @@ rather than showing a Buy button that leads nowhere.
 > you and them. Riparr asks you to read and accept it during setup, then downloads and
 > installs it for you.
 
+**KEYDB.cfg**, on the same page, is for 4K discs. MakeMKV looks up what it needs for one
+online and usually gets it. When it can't, it reads a file called `KEYDB.cfg`, and if you
+have one of your own you can upload it here instead of copying it over SSH. Riparr checks
+that it is one, keeps it where MakeMKV looks, and uses it from the next disc on. It never
+shows it again or puts it in a backup or the diagnostics, only how many discs it covers.
+Riparr doesn't come with one and can't tell you where to find one.
+
 **makemkv.com goes down for weeks at a time**, so Riparr does not depend on it. It tries
 makemkv.com first, then Launchpad's `~heyarje/makemkv-beta` PPA, then the Internet
 Archive's capture of makemkv.com's own download URL — in that order, until one works.
@@ -235,17 +242,45 @@ Changes take effect within the minute. Nothing needs restarting.
 
 ## Handoff
 
-For sending finished rips somewhere else — a transcoder, an automation.
+**Riparr does not transcode.** This class of board would take days and the result would be
+poor. Hand off to a real machine, in whichever of these ways suits it.
 
-| Setting | Notes |
+**A watched folder.** Under **Settings → Library**, set the folder films or shows go to (or
+add a second share and send them there) to one that Tdarr, Unmanic or FileFlows watches.
+Riparr writes in a hidden `.riparr-incoming` folder at the top of the share and moves the
+finished file across, so the watcher never sees half a film. The transcoder puts its result
+in your real library. A disc still counts as ripped after the file has moved on.
+
+**The webhook.** Under **Settings → Connect → Webhook**. When a rip finishes, Riparr POSTs:
+
+```json
+{"event": "done", "title": "Arthur Christmas",
+ "body": "Ripped and verified. It's in your library at //nas/Media/Movies/…",
+ "hostname": "riparr",
+ "job": {"id": 12, "type": "movie", "title": "Arthur Christmas", "year": 2011,
+         "season": null, "disc": "bluray", "disc_label": "ARTHUR_CHRISTMAS",
+         "share": "//nas/Media",
+         "path": "Movies/Arthur Christmas (2011)/Arthur Christmas (2011).mkv",
+         "files": ["Movies/Arthur Christmas (2011)/Arthur Christmas (2011).mkv"]}}
+```
+
+| Field | |
 |---|---|
-| **Watch folder mode** | Write to a staging path instead, for Tdarr / Unmanic to pick up |
+| `type` | `movie`, `tv`, `music`, `backup` (a whole disc), `iso` (a data disc), or `files` (music copied off a data CD) |
+| `share`, `path` | The share, and where in it. Put your own mount point in front of `path`. For a season, an album or a backup it is the folder |
+| `files` | Every episode, extra or track that was written. Empty for a backup or copied files: use `path` |
+| `disc` | `dvd`, `bluray`, `uhd` or `cd` |
 
-The completion webhook moved to **Notifications** below, where the rest of the ways
-Riparr can reach you now live.
+The listener is yours: an n8n flow, a Home Assistant automation, or a few lines of script
+that check `event` is `done` and start `HandBrakeCLI` on each of `files`. **Save and send a
+test** sends the same shape with `event` set to `test`.
 
-**Riparr does not transcode.** This class of board would take days and the result would be poor.
-Hand off to a real machine.
+**MQTT.** `job/state` turns `done` and `job/attributes` then has the `path`. See
+[MQTT](#mqtt).
+
+**There's no "run this command" box, on purpose.** It would let anyone who gets into the
+web page run anything on the box, next to your NAS password. A webhook does the same job
+and runs on the machine that's doing the encoding.
 
 ## Notifications
 
@@ -266,7 +301,7 @@ you can see which account you wired it to without opening it.
 | **ntfy** | Least work by far: pick an unguessable topic, install the app, subscribe. No account, no signup |
 | **Discord** | A webhook URL, plus your own user ID if you want it to ping you — see below |
 | **Email** | SMTP. The most configuration, and works everywhere. Almost certainly needs an *app password*, not your normal one |
-| **Webhook** | POSTs JSON — event, title, body, hostname — for Home Assistant, n8n, anything |
+| **Webhook** | POSTs JSON — event, title, body, hostname, and the files a finished rip made — for Home Assistant, n8n, anything. The fields are under [Handoff](#handoff) |
 
 Each has a **Save and send a test** button, which saves what is on screen before it
 sends, so you are testing what you just typed.
@@ -341,7 +376,7 @@ state the moment it subscribes. A value with nothing to report is the word `None
 | `job/state` | `idle`, `queued`, `identifying`, `ripping`, `transferring`, `verifying`, `needs_input`, `done`, `failed` |
 | `job/title` | What is being ripped |
 | `job/progress` | 0–100, through the current stage. 0 when idle, 100 when done |
-| `job/attributes` | JSON: the job's id, kind, phase, time remaining and error, and how many earlier rips are still uploading |
+| `job/attributes` | JSON: the job's id, kind, phase, time remaining and error, where it landed once it's `done`, and how many earlier rips are still uploading |
 | `autorip/state` | `ON` or `OFF` |
 | `drive/detected`, `drive/disc_present` | `ON` or `OFF` |
 | `drive/disc_type` | `dvd`, `bluray`, `uhd` or `cd` |

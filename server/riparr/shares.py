@@ -596,6 +596,10 @@ class Transport:
     def describe(self, name):
         return "//%s/%s/%s" % (self.host, self.share, self._remote(name))
 
+    def inside(self, name):
+        """Where a library file is within the share, folder of the library included."""
+        return self._remote(name)
+
 
 def verify_remote(transport, name, local_path, expect_sha=None, progress=None,
                   mode="deep"):
