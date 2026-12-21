@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from itsdangerous import URLSafeTimedSerializer, BadSignature
 
 from . import (__version__, artwork as ART, backup as BK, db, drives as DRV,
-               music as MU,
+               keydb as KEYDB, music as MU,
                makemkv as MK, mqtt as MQ,
                notify as NT, platform as P, rip as RIP, shares as SH, system as SY,
                tv as TV, updater)
@@ -1825,6 +1825,33 @@ def makemkv_key(body: MakeMKVKey, user=Depends(require_user)):
     return {"ok": ok, "registered": ok, "message": message,
             "expires": db.get("makemkv_key_expires") or None,
             "stale": bool(db.get("makemkv_key_stale"))}
+
+
+@app.get("/api/makemkv/keydb")
+def keydb_status(user=Depends(require_user)):
+    """Whether there is a KEYDB.cfg and how big it is. Its contents never come back out."""
+    return KEYDB.status()
+
+
+@app.put("/api/makemkv/keydb")
+async def keydb_upload(request: Request, user=Depends(require_user)):
+    """The file itself as the request body, so it is written as it arrives rather than
+    buffered: python-multipart would spool it to /tmp, which is memory on some boards."""
+    length = request.headers.get("content-length") or ""
+    try:
+        return await KEYDB.store(request.stream(),
+                                 int(length) if length.isdigit() else None)
+    except KEYDB.Refused as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except OSError as e:
+        raise HTTPException(status_code=500,
+                            detail="Riparr couldn't save the file (%s)." % e)
+
+
+@app.delete("/api/makemkv/keydb")
+def keydb_remove(user=Depends(require_user)):
+    KEYDB.remove()
+    return KEYDB.status()
 
 
 # ─────────────────────────────── updates ───────────────────────────────

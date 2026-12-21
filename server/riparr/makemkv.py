@@ -992,6 +992,19 @@ def settings_conf_path():
     return os.path.expanduser(SETTINGS_CONF)
 
 
+def data_dir():
+    """MakeMKV's data folder: next to settings.conf unless that file names another."""
+    path = settings_conf_path()
+    try:
+        with open(path) as f:
+            m = re.findall(r'^\s*app_DataDir\s*=\s*"(.+)"', f.read(), re.M)
+        if m and os.path.isdir(m[-1]):
+            return m[-1]
+    except OSError:
+        pass
+    return os.path.dirname(path)
+
+
 def apply_key(key):
     """Put the key where MakeMKV will actually read it. Returns (ok, message).
 
