@@ -46,7 +46,11 @@ jobs:
             # of start-up while PyInstaller unpacks, which is a fair trade for something
             # run once per card.
             onefile: "--onefile"
-          - os: ubuntu-latest
+          # The oldest Ubuntu there is a runner for, by name, on both CPUs. A program
+          # built here runs on this Ubuntu and anything newer, never on anything older.
+          # This said ubuntu-latest, which became 26.04 in November 2026, and 0.7.1 to
+          # 0.8.0 then died at launch on 24.04 and Mint 22 asking for a newer OpenSSL.
+          - os: ubuntu-22.04
             label: Linux (x64)
             artifact: riparr-preparer-linux-beta
             package: riparr-preparer-linux-beta.tar.gz
@@ -54,7 +58,7 @@ jobs:
           # and every x64 copy already installed takes the first asset ending in .tar.gz.
           # A different extension is the one thing those copies can never mistake for
           # theirs. hostos/linux.py picks the suffix by CPU from here on.
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-22.04-arm
             label: Linux (ARM64)
             artifact: riparr-preparer-linux-arm64-beta
             package: riparr-preparer-linux-arm64-beta.tgz
@@ -74,7 +78,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             libgirepository1.0-dev gir1.2-girepository-2.0 libcairo2-dev \
-            pkg-config python3-dev gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libwebkit2gtk-4.1-0
+            pkg-config python3-dev gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libwebkit2gtk-4.1-0 \
+            patchelf
 
       - name: Dependencies
         run: |
@@ -224,33 +229,54 @@ jobs:
       # library it can see from the build runner, and a GTK from one Ubuntu loaded beside
       # the user's WebKit from another dies on missing symbols -- while WebKit itself
       # cannot be carried, because it starts helper processes from paths compiled into
-      # the system copy. So anything whose name the runner's own library cache knows is
-      # an OS library, and comes out; what stays is Python, PyGObject and Riparr.
-      # shell.py points GTK back at the system before pywebview loads.
+      # the system copy. So the libraries come out; what stays is Python, PyGObject,
+      # Riparr and the four in PRIVATE. shell.py points GTK back at the system before
+      # pywebview loads.
+      #
+      # PRIVATE is what Python needs and a desktop with WebKitGTK may not have: Fedora 45
+      # and Ubuntu 26.10 carry OpenSSL 4 and no libssl.so.3, Debian 13 and Ubuntu 26.04
+      # no libgirepository-1.0, Fedora no libbz2.so.1.0. They are renamed, because
+      # PyInstaller puts this folder on LD_LIBRARY_PATH and everything the app starts
+      # inherits it: under its own name, our libcrypto would be the one the system's ssh
+      # and WebKit's helpers load, and theirs may need a newer one. libffi, liblzma and
+      # zlib stay out. Every system with WebKitGTK has them, and GLib and PyGObject have
+      # to share one libffi.
       - name: Leave the OS libraries to the OS (Linux)
         if: runner.os == 'Linux'
         run: |
           python - <<'PY'
-          import os, shutil, subprocess
+          import glob, os, shutil, subprocess
           INT = "tools/preparer/dist/Riparr Preparer/_internal"
-          system = set()
-          for line in subprocess.run(["ldconfig", "-p"], capture_output=True,
-                                     text=True).stdout.splitlines()[1:]:
-              if "=>" in line:
-                  system.add(line.split()[0])
+          PRIVATE = ["libssl.so.3", "libcrypto.so.3", "libgirepository-1.0.so.1",
+                     "libbz2.so.1.0"]
+          ours = {n: n.replace(".so", "-riparr.so") for n in PRIVATE}
           gone = []
-          for root, _, files in os.walk(INT):
-              for f in files:
-                  if f in system and not f.startswith("libpython"):
-                      os.remove(os.path.join(root, f)); gone.append(f)
-          for d in ("gi_typelibs", "gio_modules", "lib/gdk-pixbuf-2.0", "share/glib-2.0",
-                    "share/icons", "share/themes", "etc/fonts"):
+          for p in glob.glob(INT + "/lib*.so*"):
+              f = os.path.basename(p)
+              if f not in ours and not f.startswith("libpython"):
+                  os.remove(p); gone.append(f)
+          # Line editing for a terminal this app does not have, and the one module left
+          # that needs a library some desktops lack.
+          for p in glob.glob(INT + "/python3*/lib-dynload/readline.*"):
+              os.remove(p); gone.append(os.path.basename(p))
+          for d in ("gi_typelibs", "gio_modules", "lib", "share", "etc"):
               p = os.path.join(INT, d)
               if os.path.isdir(p):
                   shutil.rmtree(p); gone.append(d + "/")
           print("left to the OS (%d):" % len(gone))
           for g in sorted(gone):
               print("   ", g)
+          for old, new in ours.items():
+              os.rename(os.path.join(INT, old), os.path.join(INT, new))
+              subprocess.run(["patchelf", "--set-soname", new, os.path.join(INT, new)],
+                             check=True)
+          for p in glob.glob(INT + "/**/*.so*", recursive=True):
+              needed = subprocess.run(["patchelf", "--print-needed", p], check=True,
+                                      capture_output=True, text=True).stdout.split()
+              for old in ours.keys() & set(needed):
+                  subprocess.run(["patchelf", "--replace-needed", old, ours[old], p],
+                                 check=True)
+                  print("%s uses %s" % (os.path.basename(p), ours[old]))
           PY
 
       # The build cannot be trusted to have carried the appliance with it. v0.1.2 was
