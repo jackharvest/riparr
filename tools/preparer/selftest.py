@@ -404,6 +404,29 @@ def test_boards():
     check("the 2.4 GHz-only boards say so",
           sorted(b["id"] for b in boards.BOARDS if b.get("bands") == ["2.4"]),
           ["raspberrypi3b", "raspberrypizero2w"])
+    # Two entries, one board, two images: each has to find its own in the same folder.
+    import os
+    import shutil
+    import tempfile
+    import core
+    old = boards.get("orangepizero2w-2025")["image"]
+    check("the pinned image has a checksum", len(old["sha256"]), 64)
+    check("and is downloaded over https by its own name",
+          (old["url"].startswith("https://"), old["url"].endswith("/" + old["name"])),
+          (True, True))
+    top = tempfile.mkdtemp(prefix="riparr-images-")
+    try:
+        new = "Armbian_community_26.11.0_Orangepizero2w_trixie_current_minimal.img.xz"
+
+        def found(b):
+            return (core.image_for_board(top, b) or {}).get("name")
+        open(os.path.join(top, old["name"]), "w").close()
+        check("the 2025 image is not the current one", found("orangepizero2w"), None)
+        open(os.path.join(top, new), "w").close()
+        check("each entry finds its own image",
+              (found("orangepizero2w"), found("orangepizero2w-2025")), (new, old["name"]))
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
     print("  %d boards, %d of them Raspberry Pi" % (len(ids), len(pis)))
 
 

@@ -747,16 +747,22 @@ def image_for_board(assets, board_id):
 
     Matches on the board name embedded in Armbian/Raspberry Pi filenames (e.g.
     `..._Orangepizero2w_...`, `...-raspios-...`), so a folder holding several boards'
-    images hands back the right one.
+    images hands back the right one. An image one entry is tied to is that entry's alone:
+    the entry beside it is the same board, and its newest image is another file.
     """
     b = boards.get(board_id)
     if not b:
         return None
+    if b.get("image"):
+        return next((i for i in find_images(assets) if i["name"] == b["image"]["name"]), None)
+    tied = {x["image"]["name"] for x in boards.BOARDS if x.get("image")}
     if b["os"] == "raspios":
         needles = ["raspios"]
     else:
         needles = [b["armbian_slug"].replace("-", ""), b["id"].replace("-", "")]
     for img in find_images(assets):
+        if img["name"] in tied:
+            continue
         stem = img["name"].lower().replace("-", "").replace("_", "")
         if any(n in stem for n in needles):
             return img
@@ -807,9 +813,12 @@ def download_image(board_id, assets, progress=None, timeout=60):
     # 1. The expected checksum. No checksum, no download -- guessing is how a corrupt
     #    image becomes a card that fails later, mysteriously, on the board.
     try:
-        req = urllib.request.Request(src["sha_url"], headers={"User-Agent": "riparr-preparer"})
-        with urlopen(req, timeout=timeout) as r:
-            expected = _parse_sha_file(r.read().decode("utf-8", "ignore"))
+        expected = src.get("sha256")
+        if not expected:
+            req = urllib.request.Request(src["sha_url"],
+                                         headers={"User-Agent": "riparr-preparer"})
+            with urlopen(req, timeout=timeout) as r:
+                expected = _parse_sha_file(r.read().decode("utf-8", "ignore"))
     except Exception as e:
         return {"ok": False,
                 "error": "Couldn't fetch the image checksum for this board. %s"
@@ -826,7 +835,7 @@ def download_image(board_id, assets, progress=None, timeout=60):
     try:
         req = urllib.request.Request(src["url"], headers={"User-Agent": "riparr-preparer"})
         with urlopen(req, timeout=timeout) as r:
-            name = _filename_from_headers(r, "%s.img.xz" % board_id)
+            name = src.get("name") or _filename_from_headers(r, "%s.img.xz" % board_id)
             total = int(r.headers.get("Content-Length") or 0)
             done = 0
             with open(tmp, "wb") as f:

@@ -49,6 +49,25 @@ usually works.
 - **VLANs:** mDNS doesn't cross subnets. Your computer must be on the same network segment
   as the box.
 
+## Orange Pi Zero 2W: a red light and nothing else
+
+A solid red light, no picture over HDMI and nothing on the network means the board never
+got as far as Riparr. Two people have had this with Armbian's autumn 2026 builds, on cards
+that were written and checked correctly. Armbian replaces that image as it goes along, and
+some builds don't start on some boards.
+
+In this order:
+
+1. **Try another card and another power supply**, if you have them. They're the commoner
+   cause.
+2. **Write the card with the 2025 system.** In the Preparer's **Board** list, choose
+   **Orange Pi Zero 2W, with the 2025 system**. It downloads Armbian's May 2025 release
+   instead of their newest build. One owner's board started with a 2025 image. Riparr
+   itself hasn't been tested on it, so [say how it went](https://github.com/jackharvest/riparr/issues/32).
+3. **Use Orange Pi's own Debian** and
+   [install Riparr onto it](02-prepare-sd-card.md#a-board-that-already-runs-debian). That
+   one is known to work.
+
 ## It isn't auto ripping
 
 **Open `riparr.local` and read the checklist under the Auto Rip switch.** It lists every

@@ -58,7 +58,8 @@ A window opens and walks you through it:
 **1. Pick your board.** The first thing on the card screen is a **Board** dropdown. Choose
 the one you have. It decides which operating system gets written — the Orange Pi Zero 2W is
 the default and the tested board; the others are marked **beta** (they should work, and
-you'd be helping confirm them). See the board list in the app for the
+you'd be helping confirm them). It's listed twice, because Armbian's newest build
+[doesn't start on every one](08-troubleshooting.md#orange-pi-zero-2w-a-red-light-and-nothing-else). See the board list in the app for the
 full list.
 
 **2. Download the OS.** If the image for your board isn't already in your build folder, the
@@ -114,6 +115,34 @@ has no Ethernet socket** — so a card with no Wi-Fi credentials produces a box 
 perfectly and never appears on your network. Raspberry Pi Imager can write Wi-Fi settings
 for a Pi; for an Armbian board, edit
 `/etc/wpa_supplicant/wpa_supplicant-wlan0.conf` on the card before you eject it.
+
+### A board that already runs Debian
+
+You don't have to use the Preparer's image at all. Riparr installs onto a 64-bit Debian 12
+or 13, or Armbian, that already starts and is on your network. This is the way in if the
+Armbian image won't start on your Orange Pi: one owner has ripped Blu-ray and 4K discs to
+an SMB share this way, on a Zero 2W with
+[Orange Pi's own Debian 12 image](http://www.orangepi.org/html/hardWare/computerAndMicrocontrollers/service-and-support/Orange-Pi-Zero-2W.html).
+
+SSH into the board and run:
+
+```sh
+sudo apt-get update && sudo apt-get install -y git
+git clone https://github.com/jackharvest/riparr
+cd riparr
+sudo bash tools/install.sh
+```
+
+It takes a while, then prints the address to open. Setup carries on in the browser, and
+updates work from the web page afterwards. MakeMKV is installed from the web page too, and
+is compiled on the board, which takes about half an hour.
+
+Two things are different from a card the Preparer wrote:
+
+- **Wi-Fi** is whatever you set up yourself. Riparr's own list of networks, and its habit of
+  getting back onto a network that dropped, may not work with it.
+- **The second USB-C socket** can only be switched to run a drive on Armbian. If the drive
+  isn't found, swap the power and drive cables over.
 
 ---
 

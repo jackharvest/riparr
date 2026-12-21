@@ -29,6 +29,19 @@ ARMBIAN_DL = "https://dl.armbian.com/%s/%s"
 # Debian trixie, minimal (no desktop), current kernel -- the build Riparr targets (D17).
 ARMBIAN_RELEASE = "Trixie_current_minimal"
 
+# The current image is a rolling build, and a rolling build can stop booting on a board
+# nobody at Armbian has. Autumn 2026's did for at least two people on the Zero 2W: red
+# light, no video, no network. This is Armbian's last *release* for that board, on their
+# archive server, which redirects to a mirror. The mirror doesn't have to be trusted:
+# the checksum is pinned here, and it was checked against Armbian's signature (key
+# DF00FAF1C577104B50BF1D0093D6889F9F0E78D5) on 2026-12-21.
+OPI_ZERO2W_2025 = {
+    "name": "Armbian_25.5.1_Orangepizero2w_bookworm_current_6.12.23_minimal.img.xz",
+    "url": "https://archive.armbian.com/orangepizero2w/archive/"
+           "Armbian_25.5.1_Orangepizero2w_bookworm_current_6.12.23_minimal.img.xz",
+    "sha256": "452bba7e5c11cf1e273bf5f0d4883aa0d6919f3d6be3d02a41807f6d93a83daf",
+}
+
 # Raspberry Pi publishes its own durable "latest" handle with a .sha256 companion.
 #
 # One image for every Raspberry Pi here. Raspberry Pi OS Lite (64-bit) carries the
@@ -56,7 +69,24 @@ BOARDS = [
         "note": "The reference board. This is the one Riparr is developed and tested on. "
                 "Its two USB-C sockets look identical but only one can host the drive "
                 "\u2014 if the drive is not found, swap the power and data cables over. "
-                "Riparr can also reconfigure the second socket so either one works.",
+                "Riparr can also reconfigure the second socket so either one works. "
+                "If the card gives you a red light and nothing more, try the entry "
+                "below this one.",
+    },
+    {
+        "id": "orangepizero2w-2025",
+        "name": "Orange Pi Zero 2W, with the 2025 system",
+        "soc": "Allwinner H618",
+        "ram": "1 – 4 GB",
+        "tier": "beta",
+        "os": "armbian",
+        "armbian_slug": "orangepizero2w",
+        "image": OPI_ZERO2W_2025,
+        "cost": "cheapest",
+        "note": "The same board. Pick this if a card for the entry above gives you a red "
+                "light and nothing else: it writes Armbian's May 2025 release instead of "
+                "their newest build. One owner got their board to start with a 2025 "
+                "image. Riparr hasn't been tested on it.",
     },
     {
         "id": "bananapim4zero",
@@ -207,7 +237,8 @@ def default_id():
 def image_source(board_id):
     """Where to fetch this board's OS image, and where its checksum lives.
 
-    Returns {"url", "sha_url", "sha_kind"} or None for an unknown board. `sha_kind` says
+    Returns {"url", "sha_url", "sha_kind"} or None for an unknown board. A board tied to
+    one image has {"url", "name", "sha256"} instead. `sha_kind` says
     how to read the checksum file: Armbian's `.sha` and Raspberry Pi's `.sha256` are both
     "<hex>  <filename>", so they parse the same way -- the field is there for the day one
     of them is not.
@@ -215,6 +246,8 @@ def image_source(board_id):
     b = get(board_id)
     if not b:
         return None
+    if b.get("image"):
+        return dict(b["image"])
     if b["os"] == "raspios":
         return {"url": RASPIOS_URL, "sha_url": RASPIOS_SHA, "sha_kind": "sha256sum"}
     slug = b["armbian_slug"]
