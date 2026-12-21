@@ -56,6 +56,90 @@ def test_device_ids():
     print("  %d identifiers" % len(table))
 
 
+# ───────────────────────────── Which Mac disks are cards ─────────────────────────────
+# A built-in SD slot is "Internal" to macOS, and so is the disk the Mac runs from. This
+# is the one list where mistaking the second for the first ends somebody's computer.
+
+def test_mac_disks():
+    group("Mac disks")
+    import plistlib
+    import types
+    import core
+    from hostos import darwin
+
+    def disk(name, bus, internal, removable, size=32_000_000_000, **more):
+        return dict({"MediaName": name, "BusProtocol": bus, "Internal": internal,
+                     "RemovableMedia": removable, "Ejectable": removable,
+                     "TotalSize": size, "VirtualOrPhysical": "Physical"}, **more)
+
+    APFS = {"FilesystemType": "apfs", "ParentWholeDisk": "disk3",
+            "APFSPhysicalStores": [{"APFSPhysicalStore": "disk0s2"}]}
+    SSD = disk("APPLE SSD", "Apple Fabric", True, False, 1_000_000_000_000)
+    SLOT = disk("Built In SDXC Reader", "Secure Digital", True, True)
+    USB = disk("Card Reader", "USB", False, True)
+
+    def offered(root, internal, external):
+        infos = dict(internal, **external)
+
+        def run(cmd, **kw):
+            out = b""
+            if cmd[:3] == ["diskutil", "list", "-plist"]:
+                found = {"internal": internal, "external": external}[cmd[3]]
+                out = plistlib.dumps({"AllDisksAndPartitions": [
+                    {"DeviceIdentifier": i} for i in found]})
+            elif cmd[:3] == ["diskutil", "info", "-plist"]:
+                got = root if cmd[3] == "/" else infos.get(cmd[3])
+                out = plistlib.dumps(got) if got is not None else b""
+            return types.SimpleNamespace(stdout=out, stderr=b"", returncode=0)
+
+        real, had = darwin.subprocess, core.hostos
+        darwin.subprocess = types.SimpleNamespace(run=run)
+        core.hostos = darwin
+        try:
+            return [(d["id"], d["kind"]) for d in core.list_disks()]
+        finally:
+            darwin.subprocess, core.hostos = real, had
+
+    table = [
+        ("a card in the built-in slot", APFS, {"disk0": SSD, "disk6": SLOT}, {},
+         [("disk6", "sd")]),
+        ("a built-in slot and a USB reader", APFS, {"disk0": SSD, "disk6": SLOT},
+         {"disk7": USB}, [("disk6", "sd"), ("disk7", "reader")]),
+        ("no card anywhere", APFS, {"disk0": SSD}, {}, []),
+        ("an SSD that claims to be removable", APFS,
+         {"disk0": dict(SSD, RemovableMedia=True, Ejectable=True)}, {}, []),
+        ("a second internal SSD that does", APFS,
+         {"disk0": SSD, "disk1": dict(SSD, RemovableMedia=True, Ejectable=True)}, {}, []),
+        ("a fixed disk on the SD bus", APFS,
+         {"disk0": SSD, "disk6": dict(SLOT, RemovableMedia="Fixed")}, {}, []),
+        ("a Mac running from its SD slot", dict(APFS, APFSPhysicalStores=[
+            {"APFSPhysicalStore": "disk6s2"}]), {"disk0": SSD, "disk6": SLOT}, {}, []),
+        ("a Mac running from a USB card", dict(APFS, APFSPhysicalStores=[
+            {"APFSPhysicalStore": "disk7s2"}]), {"disk0": SSD}, {"disk7": USB}, []),
+        ("/ on HFS+", {"FilesystemType": "hfs", "ParentWholeDisk": "disk0"},
+         {"disk0": SSD, "disk6": SLOT}, {}, [("disk6", "sd")]),
+        # Nothing internal is offered unless the startup disk is known for certain.
+        ("no answer about /", None, {"disk0": SSD, "disk6": SLOT}, {"disk7": USB},
+         [("disk7", "reader")]),
+        ("APFS with no physical store named", dict(APFS, APFSPhysicalStores=[]),
+         {"disk0": SSD, "disk6": SLOT}, {}, []),
+        ("a store under a name nobody knows", dict(APFS, APFSPhysicalStores=[
+            {"APFSPhysicalStore": "disk0s2"}, {"APFSPhysicalStore": "?"}]),
+         {"disk0": SSD, "disk6": SLOT}, {}, []),
+    ]
+    for name, root, internal, external, want in table:
+        check("mac: " + name, offered(root, internal, external), want)
+
+    had = darwin._boot_disks
+    darwin._boot_disks = lambda: {"disk0", "disk3"}
+    try:
+        check("mac: the writer refuses the startup disk", darwin.unmount_disk("disk0")[0],
+              False)
+    finally:
+        darwin._boot_disks = had
+    print("  %d arrangements" % len(table))
+
+
 # ───────────────────────────── Partition naming ─────────────────────────────
 # sdb1 but mmcblk0p1: a name already ending in a digit takes a `p`. Getting this wrong
 # on a card in a native reader -- the exact hardware this tool is for -- provisions a
@@ -415,8 +499,8 @@ def test_update_survives_exit():
 def main():
     print("Riparr Preparer selftest — host is %s, card writing %s"
           % (hostos.NAME, "supported" if hostos.CAN_WRITE else "not supported"))
-    for fn in (test_contract, test_device_ids, test_partition_names,
-               test_mount_matching, test_cmdline, test_sink_blocking,
+    for fn in (test_contract, test_device_ids, test_mac_disks,
+               test_partition_names, test_mount_matching, test_cmdline, test_sink_blocking,
                test_partition_layout, test_cloud_init, test_boards,
                test_forget_host_keys, test_update_survives_exit):
         fn()

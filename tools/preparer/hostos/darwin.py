@@ -412,20 +412,24 @@ def _boot_disks():
 
     None when it cannot be worked out, and the caller then lists no internal disk at
     all: failing to see a card is recoverable, writing over the startup disk is not.
+    An APFS / that names no physical store is half an answer, and counts as none.
     """
     try:
         info = plistlib.loads(subprocess.run(
             ["diskutil", "info", "-plist", "/"], capture_output=True).stdout)
     except Exception:
         return None
+    stores = [s.get("APFSPhysicalStore") or ""
+              for s in info.get("APFSPhysicalStores") or []]
+    if not stores and info.get("FilesystemType") == "apfs":
+        return None
     found = set()
-    for ident in [info.get("ParentWholeDisk") or ""] + [
-            s.get("APFSPhysicalStore") or ""
-            for s in info.get("APFSPhysicalStores") or []]:
+    for ident in [info.get("ParentWholeDisk") or ""] + stores:
         m = re.match(r"disk\d+", ident)
-        if m:
-            found.add(m.group(0))
-    return found or None
+        if not m:
+            return None
+        found.add(m.group(0))
+    return found
 
 
 def list_block_devices():
@@ -467,10 +471,9 @@ def list_block_devices():
             "protocol": protocol,
             "removable_media": removable,
             "ejectable": bool(info.get("Ejectable", False)),
-            # Belt and braces for a machine that reports oddly: the boot disk, and any
-            # internal disk that is not a card slot, are never candidates.
-            "internal": (internal and not card_slot)
-                        or bool(info.get("SystemImage", False))
+            # Belt and braces for a machine that reports oddly: the boot disk is never a
+            # candidate, and nor is a card slot when nobody knows which disk that is.
+            "internal": bool(info.get("SystemImage", False))
                         or (boot is None and internal)
                         or ident in (boot or ()),
             "virtual": info.get("VirtualOrPhysical") == "Virtual",
@@ -535,6 +538,10 @@ def unmount_disk(dev):
     raw device while anything is still mounted fails with EBUSY, which previously
     surfaced only as a dead `dd` and no explanation.
     """
+    # Disk numbers are handed out again when a card is swapped, and this runs as root
+    # some seconds after the list was made. The startup disk is refused here as well.
+    if dev in (_boot_disks() or ()):
+        return False, "%s is the disk this Mac runs from. Nothing was written." % dev
     node = block_device(dev)
     p = subprocess.run(["diskutil", "unmountDisk", node], capture_output=True, text=True)
     if p.returncode != 0:
