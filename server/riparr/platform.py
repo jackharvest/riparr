@@ -885,19 +885,25 @@ def card_speed(sample=SPEED_SAMPLE):
 # A DVD sector is 2048 bytes, so every offset and length here is a multiple of it;
 # O_DIRECT on a block device rejects anything else.
 _SECTOR = 2048
-_FLASH_CHUNK = 256 * 1024          # big enough that one read is audible head movement
+# One SCSI command's worth. The kernel split a 256 KB read into three, and a drive that
+# cannot read a disc spends about nine seconds failing each one.
+_FLASH_CHUNK = 64 * 1024
+_FLASH_SLOW = 3.0                  # seconds; a read this late means the drive is struggling
 
 # (on_seconds, off_seconds) per blink, then the gap before the group repeats. Three
 # short flashes is deliberately unlike the steady flicker of a rip in progress.
 DUPLICATE_PATTERN = {"blinks": 3, "on": 0.22, "off": 0.22, "gap": 0.55, "groups": 3}
 
 
-def drive_flash(device="/dev/sr0", blinks=3, on=0.22, off=0.22, gap=0.55, groups=3):
+def drive_flash(device="/dev/sr0", blinks=3, on=0.22, off=0.22, gap=0.55, groups=3,
+                stopped=lambda: False):
     """Blink the drive's own activity light by reading the disc in a rhythm.
 
     Returns {"ok", "message", "sectors"} -- `sectors` is how far the block layer says
     the drive actually read, which is the only evidence available that anything
-    happened. Nobody here can see the light.
+    happened. Nobody here can see the light. "struggled" is set when it gave up because
+    a read failed or took too long: each of those can hold the drive for half a minute,
+    and nine blinks of them held a disc for over four. `stopped` is asked between reads.
 
     Never raises. A drive that is busy, empty, or refuses O_DIRECT simply reports that
     it could not blink; this is a courtesy signal and nothing depends on it.
@@ -927,25 +933,35 @@ def drive_flash(device="/dev/sr0", blinks=3, on=0.22, off=0.22, gap=0.55, groups
             fd = os.open(device, os.O_RDONLY)
 
         offset = 0
+        # Stay inside the first 512 MB. Every real disc has data there, and seeking past
+        # the end of a short disc only earns I/O errors.
+        limit = 512 * 1024 * 1024
         for _ in range(max(1, groups)):
             for _ in range(max(1, blinks)):
                 # Hold the drive busy for the whole "on" period. One read is over in
                 # milliseconds; a light that flickers for 4 ms is a light nobody sees.
                 until = time.monotonic() + on
                 while time.monotonic() < until:
+                    if stopped():
+                        return {"ok": False, "sectors": 0,
+                                "message": "Stopped flashing the drive light."}
+                    t0 = time.monotonic()
                     try:
-                        os.preadv(fd, [buf], offset)
-                    except OSError:
-                        # Past the end of a short disc, or a bad sector. Go back to the
-                        # start rather than leaving the offset stranded -- otherwise
-                        # every remaining flash fails instantly and the light, having
-                        # blinked once, simply stops.
-                        offset = 0
-                        break
+                        got = os.preadv(fd, [buf], offset)
+                    except OSError as e:
+                        took = time.monotonic() - t0
+                        if offset and took < _FLASH_SLOW and limit != offset:
+                            # The end of a short disc, or a scrambled DVD sector, both
+                            # refused at once. Go round again below it.
+                            limit, offset = offset, 0
+                            break
+                        return _flash_gave_up(device, before, "failed (%s)" % e, took)
+                    took = time.monotonic() - t0
+                    # The first read may be waiting for a disc that had stopped spinning.
+                    if took > (_FLASH_SLOW if offset else 4 * _FLASH_SLOW):
+                        return _flash_gave_up(device, before, "was slow", took)
                     offset += _FLASH_CHUNK
-                    # Stay inside the first 512 MB. Every real disc has data there, and
-                    # seeking past the end of a short disc only earns I/O errors.
-                    if offset > 512 * 1024 * 1024:
+                    if not got or offset >= limit:
                         offset = 0
                 time.sleep(off)
             time.sleep(gap)
@@ -971,6 +987,13 @@ def drive_flash(device="/dev/sr0", blinks=3, on=0.22, off=0.22, gap=0.55, groups
             "sectors": read,
             "message": ("Flashed the drive light (%d sectors read)." % read) if read
                        else "The reads never reached the drive, so the light did not move."}
+
+
+def _flash_gave_up(device, before, what, took):
+    return {"ok": False, "struggled": True,
+            "sectors": max(0, _sr_sectors_read(device) - before),
+            "message": "Stopped flashing the drive light: a read %s after %.1f s."
+                       % (what, took)}
 
 
 def _sr_sectors_read(device="/dev/sr0"):
@@ -1030,47 +1053,58 @@ def close_tray(device="/dev/sr0", wait=25):
                    "Put the disc in and try again.")
 
 
-def tray_gesture(device="/dev/sr0", cycles=2):
+def tray_gesture(device="/dev/sr0", cycles=2, move=None):
     """Say something by opening and closing the tray -- the loudest thing this box owns.
 
     Unmissable across a room, and it is machinery, so it is deliberately restrained:
     a couple of cycles, not a drum solo. The tray is left **open** at the end, because
     whatever the box was trying to say, the user's disc is theirs to take back.
+
+    `move` makes each movement, and returns None once the gesture has been called off.
     """
     if MOCK:
         return {"ok": True, "message": "Tray gesture (simulated)"}
+    move = move or (lambda fn, *a, **k: fn(*a, **k))
     ok = True
     for i in range(max(1, cycles)):
-        r = eject(device)
+        r = move(eject, device)
+        if r is None:
+            return {"ok": False, "message": "Stopped moving the tray."}
         ok = ok and r.get("ok")
         time.sleep(1.2)
         if i < cycles - 1:
-            done, _ = close_tray(device, wait=0)
-            ok = ok and done
+            done = move(close_tray, device, wait=0)
+            if done is None:
+                return {"ok": False, "message": "Stopped moving the tray."}
+            ok = ok and done[0]
             time.sleep(1.2)
     return {"ok": ok, "message": "Opened the tray %d times." % max(1, cycles)}
 
 
-def duplicate_signal(device="/dev/sr0", mode="flash"):
+def duplicate_signal(device="/dev/sr0", mode="flash", stopped=lambda: False, move=None):
     """Tell somebody with no screen that this disc is already in their library.
 
     Ordering matters: the light can only be blinked while the disc is still in the
     drive, so that happens first and the eject follows. Returns a message describing
     what was actually done, which is not always what was asked -- a flash that never
-    reached the drive falls back to the tray rather than silently doing nothing.
+    reached the drive falls back to the tray rather than silently doing nothing. One
+    that gave up on a struggling drive does not: opening and closing the tray would have
+    it read that disc again, and the eject to come is signal enough.
     """
     if mode == "off":
         return {"ok": True, "message": "No physical signal (turned off)."}
     out = []
     flashed = False
     if mode in ("flash", "both"):
-        r = drive_flash(device, **DUPLICATE_PATTERN)
+        r = drive_flash(device, stopped=stopped, **DUPLICATE_PATTERN)
         flashed = r.get("ok")
         out.append(r.get("message"))
+        if r.get("struggled") or stopped():
+            return {"ok": False, "message": " ".join(x for x in out if x)}
     if mode == "tray" or mode == "both" or (mode == "flash" and not flashed):
         if mode == "flash":
             out.append("Falling back to the tray.")
-        out.append(tray_gesture(device).get("message"))
+        out.append(tray_gesture(device, move=move).get("message"))
     return {"ok": True, "message": " ".join(x for x in out if x)}
 
 

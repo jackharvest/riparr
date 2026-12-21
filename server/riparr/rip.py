@@ -153,6 +153,10 @@ def _watch_discs():
     seen = None
     while not _stop.wait(3):
         try:
+            if signalling():
+                # The tray may be opening and closing to say "you have this one", and
+                # that is not somebody putting a disc in.
+                continue
             drives = P.optical_drives()
             # Auto Rip's own state is part of what "changed" means. Otherwise the
             # obvious sequence -- put the disc in, notice nothing happens, go and turn
@@ -276,6 +280,9 @@ def enqueue(force=False, expect=None, manual=False):
                 force = True
             else:
                 return None, _refuse_duplicate(quick, d, label)
+
+    if not hold_disc(d["device"]):
+        return None, "There's no disc in the tray."
 
     # The row exists *before* the slow part, not after. `fingerprint()` reads the disc
     # structure through makemkvcon, which is minutes on a real drive -- and while it
@@ -484,6 +491,11 @@ def _refuse_duplicate(known, drive, label, abandon=None):
     # seconds and the browser should already be on its way to the Discs page, pointing
     # at this film, by the time the tray opens.
     note_duplicate(known.get("fingerprint") or "", title, label, known.get("ripped_at"))
+    msg = "You've already ripped %s." % title
+    if abandon:
+        abandon(msg)
+    if signalling(drive.get("device")):
+        return msg                   # asked twice; the disc is already on its way out
     notify.send("duplicate", title=title,
                 body="Already ripped on %s. Ejected without re-reading it." % when)
     # Say it with the drive too, for whoever is not looking at a browser. The light is
@@ -495,13 +507,107 @@ def _refuse_duplicate(known, drive, label, abandon=None):
     # tray opens. The tray movement still works, and the eject below is a signal too.
     if drive.get("media_kind") == "cd" and drive.get("cd_kind") not in (None, "data"):
         mode = {"flash": "off", "both": "tray"}.get(mode, mode)
-    r = P.duplicate_signal(drive.get("device") or "/dev/sr0", mode=mode)
-    log.info("Duplicate signal: %s", r.get("message"))
-    P.eject()
-    msg = "You've already ripped %s." % title
-    if abandon:
-        abandon(msg)
+    _signal_and_eject(drive, mode)
     return msg
+
+
+# ─────────────────────────── signalling, off to one side ───────────────────────────
+#
+# The blink and the eject used to happen inside the request that asked for the rip. A
+# drive that fails reads slowly turned that into a page that said nothing for over four
+# minutes, and a read stuck in the kernel cannot be interrupted from out here. So each
+# drive gets one thread for it, the answer goes out first, and a rip that starts in the
+# meantime calls the signal off.
+
+class _Signal:
+    def __init__(self):
+        self.lock = threading.Lock()     # held while the tray is moving
+        self.off = threading.Event()
+        self.out = False                 # the tray is open, with the disc on it
+
+    def move(self, fn, *a, **k):
+        """Move the tray, unless the signal has been called off. None if it has."""
+        with self.lock:
+            if self.off.is_set():
+                return None
+            self.out = fn is P.eject
+            return fn(*a, **k)
+
+
+_signals = {}                        # device -> _Signal
+_signals_lock = threading.Lock()
+
+
+def signalling(device=None):
+    """Whether this drive (or any) is busy saying "you already have this one"."""
+    with _signals_lock:
+        return device in _signals if device else bool(_signals)
+
+
+def _signal_and_eject(drive, mode):
+    device = drive.get("device") or "/dev/sr0"
+    with _signals_lock:
+        if device in _signals:
+            return
+        sig = _signals[device] = _Signal()
+
+    def run():
+        t0 = time.monotonic()
+        try:
+            r = P.duplicate_signal(device, mode=mode, stopped=sig.off.is_set,
+                                   move=sig.move)
+            log.info("Duplicate signal: %s", r.get("message"))
+            if _swapped(drive, sig):
+                log.info("Not ejecting %s: that disc has already been taken out.", device)
+                return
+            r = sig.move(P.eject, device)
+            if r is None:
+                log.info("Not ejecting %s: a rip of the disc has started.", device)
+                return
+            log.info("Ejected the duplicate from %s after %.0f s: %s", device,
+                     time.monotonic() - t0, r.get("message"))
+        except Exception as e:
+            log.error("Signalling a duplicate on %s failed: %s", device, e)
+        finally:
+            with _signals_lock:
+                if _signals.get(device) is sig:
+                    del _signals[device]
+
+    threading.Thread(target=run, name="riparr-signal", daemon=True).start()
+
+
+def _swapped(drive, sig):
+    """Whether the refused disc has gone from the drive by itself.
+
+    A signal can outlast somebody's patience: they press the drive's own button and put
+    the next disc in, and that one must not be ejected for its predecessor. Only a clear
+    answer counts. A drive that says nothing useful gets the eject, which is the
+    direction that hands a disc back.
+    """
+    for _ in range(20):
+        now = next((x for x in P.optical_drives()
+                    if x.get("device") == drive.get("device")), None) or {}
+        if now.get("tray") != "busy" or sig.off.wait(1):
+            break
+    if now.get("tray") == "open":
+        return True
+    return bool(now.get("present")) and any(
+        now.get(k) and drive.get(k) and now[k] != drive[k] for k in ("label", "size_bytes"))
+
+
+def hold_disc(device="/dev/sr0"):
+    """Call off a signal so a rip can have the disc. False if the tray is already out.
+
+    Taking the lock waits for a tray that is moving, and afterwards none will. A read
+    that is stuck in the kernel is left behind to finish by itself.
+    """
+    with _signals_lock:
+        sig = _signals.pop(device, None)
+    if not sig:
+        return True
+    with sig.lock:
+        sig.off.set()
+        return not sig.out
 
 
 def cancel(job_id):
@@ -4451,6 +4557,9 @@ def _enqueue_cd(d, force=False, expect=None, manual=False):
         existing = db.job_for_fingerprint(fp, states=db.ACTIVE_STATES)
         if existing:
             return existing["id"], None
+
+    if not hold_disc(d["device"]):
+        return None, "There's no disc in the tray."
 
     fmt = _music_format(s)
     job_id = db.create_job(

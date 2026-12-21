@@ -492,6 +492,8 @@ def drive_signal_test(body: SignalTest = SignalTest(), user=Depends(require_user
         raise HTTPException(status_code=400,
                             detail="Riparr is working on a disc — this would fight it "
                                    "for the drive. Try again when it has finished.")
+    if RIP.signalling():
+        raise HTTPException(status_code=400, detail="It's doing that right now.")
     d = next((x for x in P.optical_drives() if x.get("present")), None)
     if body.mode in ("flash", "both") and not d:
         raise HTTPException(status_code=400,
@@ -1520,6 +1522,7 @@ def _start_rerip(fingerprint, what=None):
     already-working-on-a-disc guard rather than by ejecting the disc.
     """
     RIP.arm_force(fingerprint)
+    RIP.hold_disc()                   # it may be mid-way through refusing this very disc
     d = next((x for x in P.optical_drives() if x.get("present")), None)
     if not d:
         ok, message = P.close_tray()

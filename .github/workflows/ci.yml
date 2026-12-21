@@ -215,6 +215,11 @@ jobs:
       - name: Each kind of disc does what its Auto Rip row says
         run: python server/autorip-kinds.test.py
 
+      # A refused duplicate blinks the drive by reading the disc. That used to happen
+      # inside POST /api/rip, and a drive slow to fail its reads held it for four minutes.
+      - name: A duplicate is refused at once, and ejected afterwards
+        run: python server/duplicate-signal.test.py
+
       # MQTT against a real broker, because what goes wrong there only exists on a
       # wire: a retained "eject" obeyed on every reconnect, a refused Auto Rip that
       # leaves Home Assistant's switch saying on, discovery entities that outlive the
