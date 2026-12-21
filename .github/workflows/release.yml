@@ -569,6 +569,22 @@ jobs:
           cd tools/preparer/dist
           tar czf "../../../${{ matrix.package }}" "Riparr Preparer"
 
+      # Everything above looks at the bundle on the machine that built it, the one place
+      # its libraries are certain to match. So unpack the download on clean systems with
+      # only the package the README names, and open the window: the oldest Ubuntu it is
+      # for, the one Mint 22 is made from, a Debian without the old GObject library, and
+      # a Fedora with OpenSSL 4.
+      - name: The download starts on other people's Linux
+        if: runner.os == 'Linux'
+        run: |
+          for image in ubuntu:22.04 ubuntu:24.04 debian:13 fedora:45; do
+            echo "::group::$image"
+            docker run --rm -v "$PWD:/src:ro" "$image" \
+              bash /src/packaging/linux/test-launch.sh "/src/${{ matrix.package }}" \
+              || { echo "::error::the Preparer does not start on $image"; exit 1; }
+            echo "::endgroup::"
+          done
+
       - name: Smoke test
         shell: bash
         continue-on-error: true
