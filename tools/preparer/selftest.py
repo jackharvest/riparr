@@ -214,14 +214,19 @@ def test_sink_blocking():
     class Fake(windows._WinSink):
         def __init__(self):
             self.buf = bytearray()
+            self.first = b""
             self.err = ""
-            self.handle = 1
+            self.handle = self        # _seek and _read below find the card through it
             self.scratch = None
-            self.out = bytearray()
+            self.out = bytearray(windows.SECTOR)
+            self.pos = windows.SECTOR
+            self.wrote = []
 
         def _emit(self, data):
             assert len(data) % windows.SECTOR == 0, "unaligned write of %d" % len(data)
-            self.out += data
+            self.wrote.append(self.pos)
+            self.out[self.pos:self.pos + len(data)] = data
+            self.pos += len(data)
 
         def _teardown(self):
             pass
@@ -233,13 +238,31 @@ def test_sink_blocking():
         def FlushFileBuffers(self, handle):
             return 1
 
-    real_k32, real_ioctl = windows._k32, windows._ioctl
-    windows._k32 = lambda: FakeK32()
-    windows._ioctl = lambda *a, **k: b""
+    def seek(card, offset):
+        card.pos = offset
+
+    def read(card, scratch, count):
+        data = bytes(card.out[card.pos:card.pos + count])
+        card.pos += len(data)
+        return data
+
+    class NoBuffer:
+        def __init__(self, size):
+            pass
+
+        def free(self):
+            pass
+
+    names = ("_k32", "_ioctl", "_seek", "_read", "_Aligned")
+    real = [getattr(windows, n) for n in names]
+    for n, fake in zip(names, (FakeK32, lambda *a, **k: b"", seek, read, NoBuffer)):
+        setattr(windows, n, fake)
     try:
         _run_sink_cases(Fake)
+        _run_held_cases(Fake)
     finally:
-        windows._k32, windows._ioctl = real_k32, real_ioctl
+        for n, fn in zip(names, real):
+            setattr(windows, n, fn)
     print("  6 chunk patterns, each byte-compared end to end")
 
 
@@ -260,7 +283,43 @@ def _run_sink_cases(Fake):
         pad = (-len(source)) % windows.SECTOR
         check("%s: rc" % label, (rc, err), (0, ""))
         check("%s: bytes reach the card in order" % label,
-              bytes(s.out), source + b"\x00" * pad)
+              bytes(s.out), (source + b"\x00" * pad) or bytes(windows.SECTOR))
+        check("%s: the partition table goes on last" % label,
+              s.wrote[-1:], [0] if source else [])
+
+
+def _run_held_cases(Fake):
+    """The read-back that happens before Windows can see a partition (#38)."""
+    source = bytes(range(256)) * 40000 + b"tail"
+
+    def written():
+        s = Fake()
+        for i in range(0, len(source), 100003):
+            s.write(source[i:i + 100003])
+        return s
+
+    s = written()
+    f = s.open_reader()
+    got = b""
+    while len(got) < len(source):
+        got += f.read(min(70001, len(source) - len(got)))
+    f.close()
+    check("read back while held", got == source, True)
+    check("no partition table until it is closed", any(s.out[:windows.SECTOR]), False)
+    check("closed after reading back", s.close(), (0, ""))
+    check("and then the card is whole", bytes(s.out[:len(source)]) == source, True)
+
+    s = written()
+    s.open_reader()
+    s.out[5 << 20] ^= 1
+    check("a flipped bit is seen", s.open_reader().read(len(source)) == source, False)
+    check("abandoned", s.abandon(), (0, ""))
+    check("an abandoned card has no partition table", any(s.out[:windows.SECTOR]), False)
+
+    s = written()
+    keep = s._emit
+    s._emit = lambda data: keep(data if s.pos else bytes(len(data)))
+    check("a partition table that did not stick is an error", s.close()[0], 1)
 
 
 # ───────────────────────────── Image classification ─────────────────────────────

@@ -299,8 +299,17 @@ def keep_awake_command(pid):
 #   4. hold those handles open for the whole write            (closing one remounts it)
 #   5. FSCTL_ALLOW_EXTENDED_DASD_IO on the disk handle        (best effort; see _WinSink)
 #   6. IOCTL_DISK_DELETE_DRIVE_LAYOUT                         (no partitions, so no volumes)
-#   7. write whole sectors, out of page-aligned memory
-#   8. IOCTL_DISK_UPDATE_PROPERTIES                           (re-read the partition table)
+#   7. write whole sectors, out of page-aligned memory, with the first block left blank
+#   8. read the card back through the same handle
+#   9. write the first block, and let go
+#  10. IOCTL_DISK_UPDATE_PROPERTIES                           (re-read the partition table)
+#
+# Steps 7 to 9 are in that order because the first block is the partition table. Once it
+# is on the card, anything that makes Windows look -- another program refreshing its list
+# of disks, or the card reader itself -- mounts a Raspberry Pi image's FAT partition.
+# During the write that is "Access is denied" at the partition's first sector; before the
+# read-back it is Windows' own files where the image should be (#38). An Orange Pi image
+# has no partition Windows can mount, so it never showed.
 #
 # Step 4 is the one that is easy to get wrong: the lock is a property of the handle, not
 # of the volume, so a `with` block that tidies up early hands the card back to Windows
@@ -322,6 +331,9 @@ IOCTL_DISK_UPDATE_PROPERTIES = 0x00070140
 IOCTL_DISK_DELETE_DRIVE_LAYOUT = 0x0007C100
 IOCTL_STORAGE_EJECT_MEDIA = 0x002D4808
 IOCTL_STORAGE_GET_DEVICE_NUMBER = 0x002D1080
+
+# How they read in an OSError, whatever language Windows is in.
+DENIED, WRITE_PROTECTED = "winerror 5]", "winerror 19]"
 
 MEM_COMMIT = 0x00001000
 MEM_RESERVE = 0x00002000
@@ -364,6 +376,9 @@ def _bind():
     k.ReadFile.restype = wintypes.BOOL
     k.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
                            ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    k.SetFilePointerEx.restype = wintypes.BOOL
+    k.SetFilePointerEx.argtypes = [wintypes.HANDLE, ctypes.c_longlong, ctypes.c_void_p,
+                                   wintypes.DWORD]
     k.FlushFileBuffers.restype = wintypes.BOOL
     k.FlushFileBuffers.argtypes = [wintypes.HANDLE]
     k.GetLogicalDrives.restype = wintypes.DWORD
@@ -461,10 +476,16 @@ def raw_device(dev):
     return dev
 
 
+def _error(path=None):
+    """The last Windows error, with its number: the sentence is translated."""
+    code = ctypes.get_last_error()
+    return OSError(0, ctypes.FormatError(code).strip(), path, code)
+
+
 def _open(path, access, share=FILE_SHARE_READ | FILE_SHARE_WRITE, flags=0):
     h = _k32().CreateFileW(path, access, share, None, OPEN_EXISTING, flags, None)
     if not h or h == _invalid_handle():
-        raise OSError(0, ctypes.FormatError(ctypes.get_last_error()).strip(), path)
+        raise _error(path)
     return h
 
 
@@ -480,8 +501,22 @@ def _ioctl(handle, code, out_size=0):
     ok = _k32().DeviceIoControl(handle, code, None, 0, buf,
                                 out_size, ctypes.byref(returned), None)
     if not ok:
-        raise OSError(0, ctypes.FormatError(ctypes.get_last_error()).strip())
+        raise _error()
     return buf.raw[:returned.value] if buf else b""
+
+
+def _seek(handle, offset):
+    if not _k32().SetFilePointerEx(handle, offset, None, 0):
+        raise _error()
+
+
+def _read(handle, scratch, count):
+    """Up to `count` bytes from where the handle is, through an aligned buffer."""
+    got = wintypes.DWORD()
+    if not _k32().ReadFile(handle, ctypes.c_void_p(scratch.addr), count,
+                           ctypes.byref(got), None):
+        raise _error()
+    return scratch.take(got.value)
 
 
 def _volumes_on(number):
@@ -624,7 +659,7 @@ def unmount_disk(dev):
 class _WinSink:
     r"""A writable handle on \\.\PHYSICALDRIVEn that takes arbitrary-sized chunks.
 
-    Three things the caller should not have to know about:
+    Four things the caller should not have to know about:
 
     * **Whole sectors only.** Unbuffered IO means every write must be a multiple of the
       sector size, so short chunks are held back and joined to the next one. The tail is
@@ -635,11 +670,15 @@ class _WinSink:
     * **The partition boundary.** Without FSCTL_ALLOW_EXTENDED_DASD_IO a write to a disk
       handle is clipped at the first partition, so the image would land truncated and
       the card would not boot.
+    * **The partition table goes on last.** The first block is kept back until `close()`,
+      so there is no volume for Windows to mount while the card is written and, through
+      `open_reader()`, checked. `abandon()` lets go without writing it.
     """
 
     def __init__(self, dev):
         self.number = _drive_number(dev)
         self.buf = bytearray()
+        self.first = b""
         self.err = ""
         self.handle = None
         self.scratch = None
@@ -660,12 +699,18 @@ class _WinSink:
             # no volumes, so nothing can be remounted under the write or guard its
             # sectors from it -- what wiping the card by hand did for people. Best
             # effort: a card with no partition table has nothing to delete.
-            for code in (IOCTL_DISK_DELETE_DRIVE_LAYOUT, IOCTL_DISK_UPDATE_PROPERTIES):
-                try:
-                    _ioctl(self.handle, code)
-                except OSError:
-                    pass
+            try:
+                _ioctl(self.handle, IOCTL_DISK_DELETE_DRIVE_LAYOUT)
+            except OSError:
+                pass
+            # And blank the first block, for a card that is one filesystem with no
+            # partition table, or a reader that refuses the call above.
             self.scratch = _Aligned(CHUNK)
+            self._emit(bytes(SECTOR))
+            try:
+                _ioctl(self.handle, IOCTL_DISK_UPDATE_PROPERTIES)
+            except OSError:
+                pass
         except BaseException:
             self._teardown()
             raise
@@ -690,7 +735,7 @@ class _WinSink:
             ok = k.WriteFile(self.handle, ctypes.c_void_p(self.scratch.addr),
                              len(piece), ctypes.byref(done), None)
             if not ok:
-                raise OSError(0, ctypes.FormatError(ctypes.get_last_error()).strip())
+                raise _error()
             if done.value == 0:
                 raise OSError(0, "the card accepted no data")
             # A short write on an unbuffered handle is still sector-aligned, so
@@ -698,36 +743,69 @@ class _WinSink:
             off += done.value
 
     def write(self, chunk):
+        if len(self.first) < SECTOR:
+            need = SECTOR - len(self.first)
+            self.first += chunk[:need]
+            chunk = chunk[need:]
         self.buf += chunk
         if len(self.buf) >= CHUNK:
             n = (len(self.buf) // SECTOR) * SECTOR
-            if n:
+            try:
                 self._emit(bytes(self.buf[:n]))
-                del self.buf[:n]
+            except OSError as e:
+                self.err = str(e)
+                raise
+            del self.buf[:n]
 
-    def close(self):
-        """Returns (returncode, error). Pads the tail out to a whole sector first."""
-        rc = 0
+    def _finish(self):
+        """Everything but the first block. Pads the tail out to a whole sector."""
+        if self.err:
+            raise OSError(self.err)
         try:
             if self.buf:
-                pad = (-len(self.buf)) % SECTOR
-                self._emit(bytes(self.buf) + b"\x00" * pad)
+                self._emit(bytes(self.buf) + b"\x00" * ((-len(self.buf)) % SECTOR))
                 self.buf = bytearray()
-            _k32().FlushFileBuffers(self.handle)
-            # Deliberately *not* IOCTL_DISK_UPDATE_PROPERTIES here. Telling Windows to
-            # re-read the partition table makes it mount the volume it finds, and the
-            # very next thing that happens is reading the card back to check it -- with
-            # a live filesystem driver writing its own housekeeping onto the card
-            # underneath the read. `writer.py` calls `rescan_partitions()` when it is
-            # actually ready, which is after the verify.
+            if not _k32().FlushFileBuffers(self.handle):
+                raise _error()
         except OSError as e:
             self.err = str(e)
-            rc = 1
-        finally:
-            # Only now: releasing the volume locks earlier hands the card back to
-            # Windows mid-write.
-            self._teardown()
-        return rc, self.err
+            raise
+
+    def open_reader(self):
+        """Read back what was written, while the card is still held.
+
+        The first block comes from memory, as it is not on the card yet. `close()` reads
+        that one back itself.
+        """
+        self._finish()
+        return _WinReader(sink=self)
+
+    def close(self):
+        """Put the first block on the card and let go. Returns (returncode, error)."""
+        try:
+            self._finish()
+            if self.first:
+                first = self.first.ljust(SECTOR, b"\x00")
+                _seek(self.handle, 0)
+                self._emit(first)
+                # By now Windows may be mounting what it describes. That changes nothing
+                # here: no partition starts this early on the card.
+                _seek(self.handle, 0)
+                if _read(self.handle, self.scratch, SECTOR) != first:
+                    raise OSError("The card did not keep its partition table. It may be "
+                                  "failing or counterfeit.")
+            # Deliberately *not* IOCTL_DISK_UPDATE_PROPERTIES here: `writer.py` calls
+            # `rescan_partitions()` when it is ready for the volume to appear.
+        except OSError as e:
+            self.err = self.err or str(e)
+        return self.abandon()
+
+    def abandon(self):
+        """Let go of the card as it is. Returns (returncode, error)."""
+        # Only now: releasing the volume locks earlier hands the card back to Windows
+        # mid-write.
+        self._teardown()
+        return (1 if self.err else 0), self.err
 
 
 class _WinReader:
@@ -738,15 +816,20 @@ class _WinReader:
     written, out of RAM, and agree with itself every time.
     """
 
-    def __init__(self, dev):
-        # Lock and dismount first. Between the sink closing and this opening, Windows
-        # may have mounted the filesystem it now finds on the card -- and a mounted FAT
-        # volume writes to itself unprompted. Reading underneath one would compare the
-        # image against the image *plus* whatever Windows just did, and fail a card that
-        # is perfectly good.
-        self.locked = _LockedVolumes(_drive_number(dev))
+    def __init__(self, dev=None, sink=None):
+        self.locked = None
         self.handle = None
         self.scratch = None
+        if sink:
+            # Borrowed: the sink closes its own handle.
+            _seek(sink.handle, SECTOR)
+            self.handle, self.sink = sink.handle, sink
+            self.scratch = _Aligned(CHUNK)
+            self.spare = sink.first
+            return
+        self.sink = None
+        # Lock and dismount first: a mounted FAT volume writes to itself unprompted.
+        self.locked = _LockedVolumes(_drive_number(dev))
         try:
             self.handle = _open(dev, GENERIC_READ, flags=FILE_FLAG_NO_BUFFERING)
             self.scratch = _Aligned(CHUNK)
@@ -758,17 +841,11 @@ class _WinReader:
     def read(self, n):
         out = self.spare[:n]
         self.spare = self.spare[len(out):]
-        k = _k32()
         while len(out) < n:
             want = min(CHUNK, ((n - len(out) + SECTOR - 1) // SECTOR) * SECTOR)
-            got = wintypes.DWORD()
-            ok = k.ReadFile(self.handle, ctypes.c_void_p(self.scratch.addr),
-                            want, ctypes.byref(got), None)
-            if not ok:
-                raise OSError(0, ctypes.FormatError(ctypes.get_last_error()).strip())
-            if got.value == 0:
+            data = _read(self.handle, self.scratch, want)
+            if not data:
                 break
-            data = self.scratch.take(got.value)
             take = min(n - len(out), len(data))
             out += data[:take]
             self.spare = data[take:]
@@ -778,10 +855,11 @@ class _WinReader:
         if self.scratch is not None:
             self.scratch.free()
             self.scratch = None
-        if self.handle is not None:
+        if self.handle is not None and not self.sink:
             _close(self.handle)
-            self.handle = None
-        self.locked.release()
+        self.handle = None
+        if self.locked:
+            self.locked.release()
 
     def __enter__(self):
         return self
@@ -818,16 +896,19 @@ def rescan_partitions(dev):
 def eject(dev):
     """Best effort. Most card readers refuse this outright, and that is not a failure --
     the data is already flushed and the card is safe to pull."""
+    # Dismounting is what puts the settings just written to the boot partition on the
+    # card, rather than in Windows' cache.
+    locked = _LockedVolumes(_drive_number(dev))
     try:
         h = _open(dev, GENERIC_READ)
-    except OSError:
-        return
-    try:
-        _ioctl(h, IOCTL_STORAGE_EJECT_MEDIA)
+        try:
+            _ioctl(h, IOCTL_STORAGE_EJECT_MEDIA)
+        finally:
+            _close(h)
     except OSError:
         pass
     finally:
-        _close(h)
+        locked.release()
 
 
 def partition_devices(dev, partno):
@@ -869,12 +950,17 @@ def mount_boot(dev, partno):
 
 def explain_write_error(err, xerr, rc, dev):
     blob = (str(err) + " " + str(xerr)).lower()
-    if "access is denied" in blob or "denied" in blob:
+    if WRITE_PROTECTED in blob or "write protected" in blob:
+        return ("The card is write-protected.\n\nSlide the small switch on the side of "
+                "the card or its adapter away from LOCK, then try again.\n\n%s"
+                % (err or xerr))
+    if DENIED in blob or "denied" in blob:
         return ("Windows denied access to %s.\n\n"
                 "If you approved the administrator prompt, something on this computer "
-                "is guarding the card: antivirus that protects removable drives, or a "
-                "backup or sync program. Close it and try again. If the prompt never "
-                "appeared, start the Preparer with right-click, Run as "
+                "is guarding the card: Controlled folder access in Windows Security, "
+                "antivirus that protects removable drives, or a backup or sync "
+                "program. Allow the Preparer there, or close it, and try again. If the "
+                "prompt never appeared, start the Preparer with right-click, Run as "
                 "administrator.\n\n%s"
                 % (dev, err or "(no detail)"))
     if "in use" in blob or "being used" in blob or "sharing violation" in blob:

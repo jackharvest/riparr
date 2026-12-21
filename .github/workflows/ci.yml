@@ -378,3 +378,24 @@ jobs:
           Get-Partition -DiskNumber $n | Format-Table | Out-Host
           python packaging/windows/test-used-card.py $n
           exit $LASTEXITCODE
+
+      # A Raspberry Pi image, which has a partition Windows mounts. Several times over,
+      # on a card that starts out blank and on one with mounted volumes on it, with
+      # another process making Windows look at the disk all the while.
+      - name: The Windows writer writes a Raspberry Pi card
+        shell: pwsh
+        run: |
+          foreach ($card in "blank", "used") {
+            $vhd = Join-Path $env:RUNNER_TEMP "pi-$card.vhdx"
+            $dp = "create vdisk file=`"$vhd`" maximum=256 type=fixed`nattach vdisk`n"
+            if ($card -eq "used") {
+              $dp += "create partition primary size=100`nformat fs=ntfs quick`nassign`n"
+              $dp += "create partition primary`nformat fs=fat32 quick`nassign`n"
+            }
+            $dp | Set-Content dp.txt
+            diskpart /s dp.txt | Out-Host
+            $n = (Get-DiskImage -ImagePath $vhd | Get-Disk).Number
+            python packaging/windows/test-fat-card.py $n 5
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Dismount-DiskImage -ImagePath $vhd | Out-Null
+          }

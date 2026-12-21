@@ -42,13 +42,13 @@ def publish(path, **kw):
     statusfile.publish(path, **kw)
 
 
-def _read_back(dev, count, st):
-    """Read `count` bytes back off the card and hash them."""
+def _read_back(opener, count, st):
+    """Read `count` bytes back off the card and hash them. `opener` returns the reader."""
     h = hashlib.sha256()
     done = 0
     t0 = time.time()
     try:
-        f = hostos.open_reader(dev)
+        f = opener()
     except OSError:
         return None
     try:
@@ -313,6 +313,10 @@ def _write(args, st, work):
     digest = hashlib.sha256()
     broke = False
     read_err = ""
+    # A sink that can read the card back itself has to be asked before it lets go; see
+    # hostos/__init__.py.
+    holds = hasattr(sink, "open_reader")
+    got, whole = None, False
     try:
         while True:
             try:
@@ -341,8 +345,12 @@ def _write(args, st, work):
                         eta=((total - written) / rate) if rate else 0,
                         message="Writing the operating system")
                 last = now
+        whole = not broke and written > 0 and written >= (total or 0)
+        if holds and whole and args.verify:
+            got = _read_back(sink.open_reader, written, st)
+            whole = got == digest.hexdigest()
     finally:
-        sink_rc, err = sink.close()
+        sink_rc, err = sink.abandon() if holds and not whole else sink.close()
         try:
             src.close()
         except Exception:
@@ -372,7 +380,8 @@ def _write(args, st, work):
         # Failing and counterfeit cards accept writes happily and return garbage on read.
         # The source image was already checked; this checks what actually landed.
         expect = digest.hexdigest()
-        got = _read_back(dev, written, st)
+        if not holds:
+            got = _read_back(lambda: hostos.open_reader(dev), written, st)
         if got is None:
             publish(st, phase="error",
                     message="Could not read the card back to check it.",

@@ -52,6 +52,9 @@ the operations that sequence is made of. Every one of them is required, and
     unmount_disk(dev)               -> (ok, detail). Releases every volume, and *verifies*
     probe_writable(dev)             -> (ok, detail). Asked before anything is opened
     open_sink(dev, total)           -> object with .write(bytes) and .close() -> (rc, err)
+                                    Windows' also has .open_reader(), the read-back while
+                                    it still holds the card, and .abandon(), which is
+                                    .close() for a card that did not come out right
     open_reader(dev)                -> file-like, for reading the card back
     flush()                         settle writes to the medium
     rescan_partitions(dev)          make the new partition nodes appear after a write
