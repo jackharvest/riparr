@@ -121,8 +121,8 @@ for a Pi; for an Armbian board, edit
 You don't have to use the Preparer's image at all. Riparr installs onto a 64-bit Debian 12
 or 13, or Armbian, that already starts and is on your network. This is the way in if the
 Armbian image won't start on your Orange Pi: one owner has ripped Blu-ray and 4K discs to
-an SMB share this way, on a Zero 2W with
-[Orange Pi's own Debian 12 image](http://www.orangepi.org/html/hardWare/computerAndMicrocontrollers/service-and-support/Orange-Pi-Zero-2W.html).
+an SMB share this way, on a Zero 2W with the
+Debian 12 image from Orange Pi's own download page.
 
 SSH into the board and run:
 
