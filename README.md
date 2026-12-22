@@ -75,8 +75,7 @@ and try again.
 ---
 
 **Already have a server with a disc drive?** Skip the box and
-[run Riparr in Docker or on Unraid](docs/guide/09-docker.md). The image comes with the
-next release after 0.8.0; until then you can build it yourself.
+[run Riparr in Docker or on Unraid](docs/guide/09-docker.md).
 
 ---
 

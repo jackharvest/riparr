@@ -6,9 +6,8 @@ Got a server that's always on and has an optical drive in it, or on its USB? You
 need the box. Riparr runs there in a container: same web page, same Auto Rip, and the
 rips go straight into a folder on that machine.
 
-> **This is new.** The ready-made image, `ghcr.io/jackharvest/riparr`, exists from the
-> first release after 0.8.0. Until that release is out, [build it yourself](#build-it-yourself).
-> It has been tried with a simulated drive in a virtual machine, not yet with a real drive
+> **This is new.** The ready-made image is `ghcr.io/jackharvest/riparr`, from 0.9.0 on. It
+> has been tried with a simulated drive in a virtual machine, not yet with a real drive
 > on a real Unraid server, so [tell me how it goes](../../../../issues/34).
 
 You need Linux underneath. Docker Desktop on a Mac or on Windows can't hand an optical

@@ -8,6 +8,46 @@ bother updating.
 
 ---
 
+## 0.9.0
+
+**Riparr runs in Docker,** on Unraid or any Linux server with an optical drive. There is
+[a new guide page](docs/guide/09-docker.md). A folder on the same computer can be the
+library, with no network share needed. It has only been tried with a simulated drive so
+far, so if you use it with a real one, please say how it goes.
+
+**Upload a KEYDB.cfg from the web page.** Settings, General, under MakeMKV. For 4K discs,
+when MakeMKV can't fetch the keys by itself.
+
+**The finished-rip webhook says which files it made and where,** so another computer can
+pick them up and encode them. The settings reference has the details.
+
+**A disc you already have is refused at once.** The page used to hang, for minutes on some
+drives, while the drive's light blinked.
+
+**MQTT's eject button closes an open tray,** like the page's. Thanks to Maxklos.
+
+**A guide for boards that already run Debian,** and one for an Orange Pi Zero 2W that shows
+a red light and nothing else.
+
+**Preparer:**
+
+- **Linux: it starts on more than the newest Ubuntu.** 0.8.0 stopped with "OPENSSL_3.3.0 not
+  found" on Ubuntu 24.04 and Mint 22. It is for Ubuntu 22.04, Mint 21, Debian 12 or anything
+  newer. If yours doesn't open, it can't update itself: download it again.
+- **Windows: Raspberry Pi cards.** Writing one could end in "contents don't match" or
+  "Access is denied", because Windows opened the card halfway through. The card now stays
+  hidden from Windows until it is written and checked.
+- **Windows: it can update itself.** Until now it closed and nothing was replaced, so this
+  one time, download the new version yourself. The part that did it was a hidden script,
+  the kind of thing antivirus programs object to, and it's gone.
+- **It no longer hangs** when a box stops answering during setup, when Windows is asked to
+  forget an old card's key, or on a Mac with a network share that has gone away.
+- **Mac: cards in a built-in SD slot are found.** Thanks to Michael Lunzer.
+- **Orange Pi Zero 2W: a second choice of system,** Armbian's 2025 release, for boards that
+  won't start the current one.
+
+---
+
 ## 0.8.0
 
 **Choose which languages a rip keeps.** The four Tracks settings now work: audio
