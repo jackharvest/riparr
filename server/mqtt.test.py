@@ -393,6 +393,10 @@ else:
     ready = {"ready": True}
     ejected = []
     P.eject = lambda *a, **k: ejected.append(1) or {"ok": True, "message": "Tray ejected"}
+    tray = {"open": False}
+    closed = []
+    P.tray_open = lambda *a, **k: tray["open"]
+    P.close_tray = lambda *a, **k: closed.append(1) or (True, "Tray closed.")
 
     def set_autorip(on):
         if on and not ready["ready"]:
@@ -461,6 +465,13 @@ else:
     watcher.publish(base + "/drive/eject", "PRESS", qos=1)
     time.sleep(1)
     check("but not while a rip holds the disc", len(ejected), 1)
+    # The same button pulls an open tray back in, as the page's does -- even during a
+    # rip, because closing takes nothing from it.
+    tray["open"] = True
+    watcher.publish(base + "/drive/eject", "PRESS", qos=1)
+    wait("and an open tray is closed instead", lambda: len(closed), 1)
+    check("without ejecting anything", len(ejected), 1)
+    tray["open"] = False
     db.update_job(busy, state="done")
     wait("and back to idle", lambda: got("job/state"), "idle")
 
