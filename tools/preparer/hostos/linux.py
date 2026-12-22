@@ -483,8 +483,14 @@ def _uncached_reader(dev):
     return open(path, "rb")
 
 
-def flush():
-    subprocess.run(["sync"])
+def flush(limit=60):
+    """`sync`, with a limit: it waits for every filesystem, so a dead network share can
+    hold it for ever. The image was fsynced, and unmounting writes out the rest."""
+    try:
+        subprocess.Popen(["sync"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL).wait(timeout=limit)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def rescan_partitions(dev):

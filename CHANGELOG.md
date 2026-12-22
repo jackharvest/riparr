@@ -41,8 +41,9 @@ a red light and nothing else.
   one time, download the new version yourself. The part that did it was a hidden script,
   the kind of thing antivirus programs object to, and it's gone.
 - **It no longer hangs** when a box stops answering during setup, when Windows is asked to
-  forget an old card's key, or on a Mac with a network share that has gone away.
-- **Mac: cards in a built-in SD slot are found.** Thanks to Michael Lunzer.
+  forget an old card's key, or on a Mac or Linux PC with a network share that has gone
+  away.
+- **Mac: cards in a built-in SD slot are found.** Thanks to michaellunzer.
 - **Orange Pi Zero 2W: a second choice of system,** Armbian's 2025 release, for boards that
   won't start the current one.
 
