@@ -491,11 +491,8 @@ def test_boards():
 
 def test_forget_host_keys():
     group("forgetting an old card's host key")
-    import os, shutil, tempfile
+    import base64, hmac, os, shutil, tempfile
     import core
-    if not shutil.which("ssh-keygen"):
-        print("  skipped: no ssh-keygen on this host")
-        return
     d = tempfile.mkdtemp()
     try:
         f = os.path.join(d, "known_hosts")
@@ -510,7 +507,91 @@ def test_forget_host_keys():
               core.forget_host_keys(f, core.host_key_names("riparr")), 0)
         check("a missing file is harmless",
               core.forget_host_keys(os.path.join(d, "nope"), ["x"]), 0)
+
+        # What `ssh-keygen -H` makes of riparr.local and of nas.local.
+        def hashed(name):
+            salt = bytes(range(20))
+            return "|1|%s|%s" % tuple(base64.b64encode(x).decode() for x in (
+                salt, hmac.new(salt, name.encode(), "sha1").digest()))
+        keep = ["# riparr.local is the ripper\n", "\r\n",
+                "@cert-authority riparr.local %s\n" % key,
+                "nas.local,192.168.1.9 %s a comment\r\n" % key,
+                "xriparr.local %s\n" % key, "[riparr.local]:2222 %s\n" % key,
+                hashed("nas.local") + " %s\n" % key, "|1|not base64|x %s\n" % key,
+                "caf\u00e9.local %s" % key]
+        drop = ["RIPARR.local,192.168.1.7 %s\r\n" % key, hashed("riparr.local") + " %s\n" % key,
+                "riparr %s\n" % key]
+        mixed = "".join(k + (drop[i] if i < len(drop) else "") for i, k in enumerate(keep))
+        with open(f, "wb") as fh:
+            fh.write(mixed.encode())
+        os.chmod(f, 0o644)
+        check("host lists, hashes and CRLF",
+              core.forget_host_keys(f, core.host_key_names("riparr")), 2)
+        with open(f, "rb") as fh:
+            check("every other line is untouched", fh.read(), "".join(keep).encode())
+        with open(f + ".old", "rb") as fh:
+            check("the old file is kept", fh.read(), mixed.encode())
+        if os.name != "nt":
+            check("and its mode", os.stat(f).st_mode & 0o777, 0o644)
+        check("nothing else is left behind", sorted(os.listdir(d)),
+              ["known_hosts", "known_hosts.old"])
     finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_silent_box():
+    """A box that accepts the connection and then says nothing. The deadline used to be
+    looked at only when a line arrived, so setup waited for ever, and so did Cancel."""
+    group("setup against a box that goes quiet")
+    import os
+    import shutil
+    import sys
+    import tempfile
+    import threading
+    import time
+    import finish
+    d = tempfile.mkdtemp(prefix="riparr-selftest-")
+    limits = dict(finish.TIMEOUTS)
+    try:
+        # More than a pipe holds, so the copy blocks on a box that is not reading.
+        with open(os.path.join(d, "big"), "wb") as f:
+            f.write(bytes(4 << 20))
+
+        class Quiet(finish.Finisher):
+            def _ssh_base(self, target=None):
+                return [sys.executable, "-c", "import time; time.sleep(60)"]
+
+        def attempt(step, cancel=False):
+            box = Quiet({"key": os.path.join(d, "key"), "repo": d})
+            box.address = "192.0.2.1"
+            if cancel:
+                threading.Timer(0.5, box.cancel.set).start()
+            t0 = time.time()
+            try:
+                step(box)
+                said = "nothing"
+            except finish.Cancelled:
+                said = "cancelled"
+            except finish.StepFailed as e:
+                said = e.message
+            return said, time.time() - t0 < 10
+
+        def command(box):
+            box._run_remote("true", "install", 60)
+
+        late = ("This step took longer than expected.", True)
+        check("cancel", attempt(command, cancel=True), ("cancelled", True))
+        check("the time limit", attempt(lambda b: b._run_remote("true", "install", 1)), late)
+        finish.TIMEOUTS.update(connect=1, copy=1)
+        check("connecting", attempt(finish.Finisher.step_connect), late)
+        check("copying", attempt(finish.Finisher.step_copy), late)
+        check("copying, the Windows way", attempt(
+            lambda b: b._copy_tree_windows(b._ssh_base())), late)
+        finish.TIMEOUTS.update(copy=60)
+        check("cancel while copying", attempt(finish.Finisher.step_copy, cancel=True),
+              ("cancelled", True))
+    finally:
+        finish.TIMEOUTS.update(limits)
         shutil.rmtree(d, ignore_errors=True)
 
 
@@ -595,7 +676,7 @@ def main():
     for fn in (test_contract, test_device_ids, test_mac_disks,
                test_partition_names, test_mount_matching, test_cmdline, test_sink_blocking,
                test_partition_layout, test_cloud_init, test_boards,
-               test_forget_host_keys, test_update_survives_exit):
+               test_forget_host_keys, test_silent_box, test_update_survives_exit):
         fn()
     print()
     if FAILED:

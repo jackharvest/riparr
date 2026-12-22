@@ -24,6 +24,7 @@ Progress is published to a JSON file the window polls, the same contract writer.
 already uses -- see `publish()`. Nothing here writes to stdout unless run as a CLI.
 """
 import argparse
+import contextlib
 import os
 import re
 import shutil
@@ -35,6 +36,7 @@ import threading
 import time
 from collections import deque
 
+import core
 import statusfile
 
 # ssh, curl and friends are console programs. Started from a windowed app on Windows,
@@ -50,7 +52,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def _default_repo():
     """The tree to install from -- the checkout, or the copy inside the packaged app."""
     try:
-        import core
         return core.payload_root()
     except Exception:
         return os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -256,33 +257,57 @@ class Finisher:
         ]
 
     def _forget_host_key(self, target):
-        if os.path.exists(self.known_hosts):
-            subprocess.run(["ssh-keygen", "-R", target, "-f", self.known_hosts],
-                           capture_output=True, text=True, **_UTF8, **_NOWIN)
+        core.forget_host_keys(self.known_hosts, [target])
+
+    @contextlib.contextmanager
+    def _limit(self, step, timeout, *procs):
+        """Kill `procs` if they outlast `timeout` seconds, or when the user cancels.
+
+        From a thread, because whoever is waiting on them is blocked on a pipe: a box
+        that has gone quiet sends no line for a deadline to be checked against.
+        """
+        over, why = threading.Event(), []
+
+        def watch():
+            deadline = time.monotonic() + timeout
+            while not over.wait(0.3):
+                if self.cancel.is_set():
+                    why.append(Cancelled())
+                elif time.monotonic() > deadline:
+                    why.append(StepFailed(step, "This step took longer than expected.",
+                                          "Timed out after %d minutes." % (timeout // 60)
+                                          if timeout >= 120 else
+                                          "Timed out after %d seconds." % timeout))
+                else:
+                    continue
+                for p in procs:
+                    p.kill()
+                return
+
+        t = threading.Thread(target=watch, daemon=True)
+        t.start()
+        try:
+            yield
+        finally:
+            over.set()
+            t.join()
+        if why:
+            raise why[0]
 
     def _run_remote(self, command, step, timeout, label=None):
         """Run one command on the box, streaming its output into the log."""
         self._check_cancel()
         self._say("$ %s" % (label or command))
-        p = subprocess.Popen(self._ssh_base() + [command],
+        p = subprocess.Popen(self._ssh_base() + [command], stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, **_UTF8, bufsize=1, **_NOWIN)
-        deadline = time.time() + timeout
-        try:
+        with self._limit(step, timeout, p):
             for line in p.stdout:
                 self._say(_strip_ansi(line))
                 self._emit("running",
                            next(t for k, t, _ in STEPS if k == step))
-                if self.cancel.is_set():
-                    p.kill()
-                    raise Cancelled()
-                if time.time() > deadline:
-                    p.kill()
-                    raise StepFailed(step, "This step took longer than expected.",
-                                     "Timed out after %d minutes." % (timeout // 60))
-        finally:
             p.stdout.close()
-        rc = p.wait()
+            rc = p.wait()
         if rc != 0:
             raise StepFailed(step, "That step failed on the box.",
                              "\n".join(useful(self.log)[-25:]))
@@ -417,7 +442,7 @@ class Finisher:
                for a in self._ssh_base(ip)]
         try:
             p = subprocess.run(
-                cmd + ["cat /etc/hostname 2>/dev/null"],
+                cmd + ["cat /etc/hostname 2>/dev/null"], stdin=subprocess.DEVNULL,
                 capture_output=True, text=True, **_UTF8, timeout=15, **_NOWIN)
         except subprocess.TimeoutExpired:
             return False                # an SSH server that never finishes its banner
@@ -431,16 +456,19 @@ class Finisher:
     def step_connect(self):
         self._begin("connect")
         self._forget_host_key(self.address)
-        p = subprocess.run(
+        p = subprocess.Popen(
             self._ssh_base() + ["id -un; cat /etc/hostname; uname -sr"],
-            capture_output=True, text=True, **_UTF8, timeout=TIMEOUTS["connect"], **_NOWIN)
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, **_UTF8, **_NOWIN)
+        with self._limit("connect", TIMEOUTS["connect"], p):
+            out, err = p.communicate()
         if p.returncode != 0:
             raise StepFailed(
                 "connect", "The box refused the key from your card.",
-                (p.stderr or "").strip()
+                err.strip()
                 + "\n\nThis usually means the card in the box was written by a "
                   "different copy of the Preparer, with a different key.")
-        for line in p.stdout.splitlines():
+        for line in out.splitlines():
             self._say(line)
         self._finish_step("connect")
 
@@ -471,13 +499,14 @@ class Finisher:
                  "--exclude", "__pycache__", "--exclude", "*.pyc",
                  "--exclude", "./packaging/dmg", "--exclude", "._*",
                  "-C", self.repo, "."],
-                stdout=subprocess.PIPE,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 env=dict(os.environ, COPYFILE_DISABLE="1"))
             ssh = subprocess.Popen(remote, stdin=tar.stdout, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, **_UTF8)
             tar.stdout.close()
-            out, _ = ssh.communicate(timeout=TIMEOUTS["copy"])
-            tar.wait()
+            with self._limit("copy", TIMEOUTS["copy"], ssh, tar):
+                out, _ = ssh.communicate()
+                tar.wait()
             tar_rc, ssh_rc = tar.returncode, ssh.returncode
         for line in (out or "").splitlines():
             self._say(line)
@@ -507,37 +536,34 @@ class Finisher:
                                   daemon=True)
         reader.start()
         tar_rc = 0
-        try:
-            with tarfile.open(fileobj=ssh.stdin, mode="w|", format=tarfile.GNU_FORMAT) as t:
-                for root, dirs, files in os.walk(self.repo):
-                    rel = os.path.relpath(root, self.repo).replace(os.sep, "/")
-                    dirs[:] = sorted(d for d in dirs if d not in self._SKIP_DIRS
-                                     and not (rel == "packaging" and d == "dmg"))
-                    for name in sorted(files):
-                        if name.endswith(".pyc") or name.startswith("._"):
-                            continue
-                        path = os.path.join(root, name)
-                        arc = name if rel == "." else rel + "/" + name
-                        info = t.gettarinfo(path, arcname=arc)
-                        with open(path, "rb") as f:
-                            head = f.read(2)
-                            f.seek(0)
-                            info.mode = 0o755 if head == b"#!" else 0o644
-                            info.uid = info.gid = 0
-                            info.uname = info.gname = "root"
-                            t.addfile(info, f)
-        except (OSError, tarfile.TarError) as e:
-            chunks.append(("\ncould not build the archive: %s\n" % e).encode())
-            tar_rc = 1
-        finally:
+        with self._limit("copy", TIMEOUTS["copy"], ssh):
             try:
-                ssh.stdin.close()
-            except OSError:
-                pass
-        try:
-            ssh.wait(timeout=TIMEOUTS["copy"])
-        except subprocess.TimeoutExpired:
-            ssh.kill()
+                with tarfile.open(fileobj=ssh.stdin, mode="w|", format=tarfile.GNU_FORMAT) as t:
+                    for root, dirs, files in os.walk(self.repo):
+                        rel = os.path.relpath(root, self.repo).replace(os.sep, "/")
+                        dirs[:] = sorted(d for d in dirs if d not in self._SKIP_DIRS
+                                         and not (rel == "packaging" and d == "dmg"))
+                        for name in sorted(files):
+                            if name.endswith(".pyc") or name.startswith("._"):
+                                continue
+                            path = os.path.join(root, name)
+                            arc = name if rel == "." else rel + "/" + name
+                            info = t.gettarinfo(path, arcname=arc)
+                            with open(path, "rb") as f:
+                                head = f.read(2)
+                                f.seek(0)
+                                info.mode = 0o755 if head == b"#!" else 0o644
+                                info.uid = info.gid = 0
+                                info.uname = info.gname = "root"
+                                t.addfile(info, f)
+            except (OSError, tarfile.TarError) as e:
+                chunks.append(("\ncould not build the archive: %s\n" % e).encode())
+                tar_rc = 1
+            finally:
+                try:
+                    ssh.stdin.close()
+                except OSError:
+                    pass
             ssh.wait()
         reader.join(timeout=5)
         out = b"".join(c for c in chunks if c).decode("utf-8", "replace")

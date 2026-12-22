@@ -108,7 +108,8 @@ def debugfs_run(argv, script=None, stdout_only=False):
     if sys.platform == "win32":
         kw["creationflags"] = 0x08000000                 # CREATE_NO_WINDOW
         kw["env"] = dict(os.environ, CYGWIN="nodosfilewarning")
-    p = subprocess.run(argv, input=script.encode("utf-8") if script is not None else None,
+    # No time limit: it may be part way through writing to a slow card.
+    p = subprocess.run(argv, input=script.encode("utf-8") if script is not None else b"",
                        capture_output=True, **kw)
     out = (p.stdout or b"") if stdout_only else (p.stdout or b"") + (p.stderr or b"")
     return out.decode("utf-8", "replace")
