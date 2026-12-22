@@ -11,7 +11,7 @@ bother updating.
 ## 0.9.0
 
 **Riparr runs in Docker,** on Unraid or any Linux server with an optical drive. There is
-[a new guide page](docs/guide/09-docker.md). A folder on the same computer can be the
+[a new guide page](https://github.com/jackharvest/riparr/blob/main/docs/guide/09-docker.md). A folder on the same computer can be the
 library, with no network share needed. It has only been tried with a simulated drive so
 far, so if you use it with a real one, please say how it goes.
 
