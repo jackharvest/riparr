@@ -377,8 +377,9 @@ class Bridge:
 
         The last two steps happen after this process is gone -- an app cannot overwrite
         itself while it is running -- so `swap_and_relaunch` hands the work to a detached
-        script that waits for this PID, replaces the install and starts it again. The
-        window closing and reopening *is* the update finishing.
+        script that waits for this PID, replaces the install and starts it again. (Windows
+        lets a running program be renamed, so there the swap is done before it returns.)
+        The window closing and reopening *is* the update finishing.
 
         Refused outright while a card is being written. Quitting mid-write with a raw
         device open is the one thing here that damages something the user cares about.

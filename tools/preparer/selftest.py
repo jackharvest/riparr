@@ -532,20 +532,31 @@ def test_update_survives_exit():
         open(exe, "w").close()
         dl = os.path.join(rundir, "new.exe")
         open(dl, "w").close()
-        started = []
-        real = subprocess.Popen
-        subprocess.Popen = lambda argv, **k: started.append(argv)
+        with open(dl, "w") as f:
+            f.write("new")
+        started, exits = [], []
+        real, register = subprocess.Popen, windows.atexit.register
+        subprocess.Popen = lambda argv, **k: started.append((argv, k["env"]))
+        windows.atexit.register = exits.append
         try:
             ok, _ = windows.swap_and_relaunch(dl, exe, 1, rundir)
+            check("windows: swap done", ok, True)
+            check("windows: not started before this one is closing", started, [])
+            exits[0]()
+            exits[0]()
         finally:
-            subprocess.Popen = real
-        check("windows: swap armed", ok, True)
-        script = started[0][-1]
-        check("windows: script is outside the scratch folder", script.startswith(rundir), False)
+            subprocess.Popen, windows.atexit.register = real, register
+        check("windows: the new version is in place", open(exe).read(), "new")
+        check("windows: started once", [a for a, _ in started], [[exe]])
+        check("windows: started as a program of its own",
+              started[0][1].get("PYINSTALLER_RESET_ENVIRONMENT"), "1")
         check("windows: nothing left in the scratch folder", os.listdir(rundir), [])
-        with open(script) as f:
-            check("windows: script doesn't read the scratch folder", rundir in f.read(), False)
-        shutil.rmtree(os.path.dirname(script), ignore_errors=True)
+        check("windows: the old one is cleared next time",
+              (os.path.exists(exe + ".old"), windows.update_target(exe),
+               os.path.exists(exe + ".old")), (True, exe, False))
+        ok, _ = windows.swap_and_relaunch(dl, exe, 1, rundir)
+        check("windows: a missing download changes nothing",
+              (ok, open(exe).read()), (False, "new"))
 
         if os.name == "nt":
             return

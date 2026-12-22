@@ -192,6 +192,11 @@ jobs:
           python packaging/windows/test-write-disk.py "$env:RUNNER_TEMP\fixtures.json" $n
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Name and version for the .exe
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python packaging/windows/version-resource.py tools/preparer/version.txt
+
       - name: Build
         shell: bash
         run: |
@@ -223,7 +228,7 @@ jobs:
         env:
           PATHSEP: ${{ runner.os == 'Windows' && ';' || ':' }}
           ONEFILE: ${{ matrix.onefile }}
-          EXTRA_DATA: ${{ runner.os == 'Windows' && '--add-data debugfs;debugfs' || '' }}
+          EXTRA_DATA: ${{ runner.os == 'Windows' && '--add-data debugfs;debugfs --version-file version.txt' || '' }}
 
       # Linux takes GTK and WebKit from the machine it runs on. PyInstaller copies every
       # library it can see from the build runner, and a GTK from one Ubuntu loaded beside

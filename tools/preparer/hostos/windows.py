@@ -17,13 +17,14 @@ The cost is that a network whose security line is genuinely missing is assumed s
 which is the safe direction: it asks for a password that is not needed rather than
 silently trying to join a protected network without one.
 """
+import atexit
 import ctypes
 import json
 import os
 import re
 import shutil
 import subprocess
-import tempfile
+import threading
 import time
 
 try:
@@ -1100,76 +1101,78 @@ def update_target(executable):
     exe = os.path.abspath(executable)
     if os.path.basename(exe).lower() in ("python.exe", "pythonw.exe"):
         return None
+    try:
+        os.remove(exe + ".old")        # what swap_and_relaunch left behind
+    except OSError:
+        pass
     return exe
 
 
 def swap_and_relaunch(archive, target, pid, rundir):
-    r"""Wait for this process to exit, replace the .exe, start it again.
+    r"""Put the new .exe where this one is, and start it as this one closes.
 
-    Windows holds an executable open for as long as it is running and will not let it be
-    replaced, which is the whole reason this is a separate process that waits. PowerShell
-    rather than a .bat: quoting a path with spaces in cmd is its own small tragedy, and
-    `C:\Users\Firstname Lastname\Downloads` is the normal case here.
+    Windows will not let a running program be overwritten, but it does let it be renamed.
+    So this is two renames, done here, where a refusal can still be shown. It used to be
+    a hidden PowerShell script in %TEMP%, meant to outlive the app and replace it from
+    outside. That is also what malware settling in looks like (#6), and it never ran:
+    PowerShell started with DETACHED_PROCESS exits at once, with 0, having done nothing.
+
+    The old copy cannot be deleted while it runs; `update_target` clears it next time.
     """
     parent = os.path.dirname(target) or "."
     if not os.access(parent, os.W_OK):
         return False, ("Riparr Preparer cannot update itself because %s is not "
                        "writable by you.\n\nMove it somewhere you own, or download the "
                        "new version yourself." % parent)
+    new, old = target + ".new", target + ".old"
+    try:
+        # Next to the target first, so that what follows is only ever a rename.
+        shutil.move(archive, new)
+        _rename(target, old)
+        try:
+            _rename(new, target)
+        except OSError:
+            _rename(old, target)
+            raise
+    except OSError as e:
+        try:
+            os.remove(new)
+        except OSError:
+            pass
+        return False, ("Windows would not replace %s.\n\nClose any other copy of Riparr "
+                       "Preparer and try again, or download the new version yourself."
+                       "\n\n%s" % (target, e))
 
-    # Not in rundir, which shell.py deletes as the window closes -- taking the downloaded
-    # .exe with it. See the Linux swapper, where that was reported (#8).
-    work = tempfile.mkdtemp(prefix="riparr-update-")
-    moved = os.path.join(work, os.path.basename(archive))
-    shutil.move(archive, moved)
-    archive = moved
-    script = os.path.join(work, "update.ps1")
-    ps = r'''
-$ErrorActionPreference = "Stop"
-$pidToWait = %(pid)d
-$src    = %(src)s
-$target = %(target)s
+    lock = threading.Lock()
 
-# Wait for the app to exit. Get-Process throws when the process is gone, which is the
-# signal we are waiting for rather than an error.
-for ($i = 0; $i -lt 200; $i++) {
-  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }
-  Start-Sleep -Milliseconds 300
-}
+    def relaunch():
+        if lock.acquire(blocking=False):
+            # Without the variable, PyInstaller takes a program started by a copy of
+            # itself for its own second half, and runs it out of the old one's files.
+            subprocess.Popen([target], cwd=parent,
+                             env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
 
-# Even after the process is gone the file can stay locked for a moment. Retry rather
-# than failing the update on a race that resolves itself.
-$backup = "$target.old"
-Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
-for ($i = 0; $i -lt 40; $i++) {
-  try {
-    Move-Item -LiteralPath $target -Destination $backup -Force
-    Move-Item -LiteralPath $src -Destination $target -Force
-    break
-  } catch { Start-Sleep -Milliseconds 250 }
-}
-
-if (-not (Test-Path -LiteralPath $target)) {
-  # The swap did not complete; put the old one back so the user still has an app.
-  if (Test-Path -LiteralPath $backup) { Move-Item -LiteralPath $backup -Destination $target -Force }
-}
-Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
-Start-Process -FilePath $target
-''' % {"pid": pid, "src": _ps_quote(archive), "target": _ps_quote(target)}
-    with open(script, "w", encoding="utf-8") as f:
-        f.write(ps)
-
-    subprocess.Popen(
-        ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-         "-ExecutionPolicy", "Bypass", "-File", script],
-        creationflags=_NOWINDOW | 0x00000008,      # DETACHED_PROCESS
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # As late as possible, because the new one opens the same log file. The timer is for
+    # a window that will not close: bridge._quit_soon ends the process outright after
+    # about four seconds, and nothing registered with atexit runs then.
+    atexit.register(relaunch)
+    t = threading.Timer(3.5, relaunch)
+    t.daemon = True
+    t.start()
     return True, ""
 
 
-def _ps_quote(s):
-    """A PowerShell single-quoted string; the only escape inside one is a doubled quote."""
-    return "'" + str(s).replace("'", "''") + "'"
+def _rename(src, dst):
+    """os.replace, allowing for an antivirus still reading a file that just arrived."""
+    for attempt in range(40):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.25)
 
 
 # ─────────────────────────────── Location ───────────────────────────────
