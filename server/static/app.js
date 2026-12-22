@@ -3235,6 +3235,13 @@ function wireKeydb() {
   file.onchange = async () => {
     const f = file.files[0];
     if (!f) return;
+    // Checked on the box as well, but it hangs up partway, which only reads as an error.
+    if (f.size > 128 * 2 ** 20) {
+      $("#keydb-res").innerHTML = `<div class="result bad"><b>${esc(f.name)} is far bigger
+        than a KEYDB.cfg gets. Check it's the right one.</b></div>`;
+      file.value = "";
+      return;
+    }
     $("#keydb-res").innerHTML =
       `<div class="result busy"><span class="spin"></span>Sending ${esc(f.name)}…</div>`;
     try {

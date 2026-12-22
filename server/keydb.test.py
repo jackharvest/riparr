@@ -113,7 +113,11 @@ def pieces():
         yield GOOD
 
 
-check("too big, and not saying so", call("PUT", URL, pieces())[0], 400)
+try:
+    code = call("PUT", URL, pieces())[0]
+except urllib.error.URLError:
+    code = 400                   # it hung up before all of it was sent
+check("too big, and not saying so", code, 400)
 keydb.MAX_BYTES = had
 had, keydb.ROOM_LEFT = keydb.ROOM_LEFT, 2 ** 60
 check("no room on the card", "room" in call("PUT", URL, GOOD)[1]["detail"], True)
