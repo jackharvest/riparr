@@ -242,6 +242,8 @@ for mode, verify, label in (("direct", "quick", "FIRST_FILM"), ("burst", "deep",
 print("A folder that goes away")
 P.MOCK = False
 t = SH.Transport(local)
+check("the webhook can say where a rip went", (SH.describe(t.host, t.share), t.inside("a/b.mkv")),
+      (LIB, t.describe("a/b.mkv")[len(LIB) + 1:]))
 src = os.path.join(_tmp, "src.mkv")
 with open(src, "wb") as f:
     f.write(b"x" * 1000)

@@ -131,7 +131,7 @@ class FolderTransport:
 
     def __init__(self, root, share):
         self.top = root
-        self.host = share["host"]
+        self.host, self.share = share["host"], SHARE
         self.root = folder(root, share)
 
     def _path(self, name):
@@ -215,6 +215,9 @@ class FolderTransport:
 
     def describe(self, name):
         return self._path(name)
+
+    def inside(self, name):
+        return os.path.relpath(self._path(name), self.top)
 
 
 # ─────────────────────── the drive ───────────────────────
