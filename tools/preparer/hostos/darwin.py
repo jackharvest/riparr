@@ -601,8 +601,19 @@ def open_reader(dev):
     return open(raw_device(dev), "rb")
 
 
-def flush():
-    subprocess.run(["sync"])
+def flush(limit=60):
+    """`sync`, but not for ever.
+
+    It waits for every disk on the Mac, so a network share whose server has gone keeps it
+    from ever returning, and it can't be killed while it waits. The card doesn't depend on
+    it: the image goes to the raw device, which has no cache, and `diskutil eject` writes
+    out the boot partition. So after a while it is left to it.
+    """
+    try:
+        subprocess.Popen(["sync"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL).wait(timeout=limit)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def rescan_partitions(dev):
